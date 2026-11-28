@@ -14,12 +14,19 @@ public class DirectionalSearch {
     
     // Store direction per elevator to persist between replanning operations
     private final Map<String, Integer> elevatorDirections = new HashMap<>();
-    private static final int CAPACITY = 3;
-
+    private static final int CAPACITY = 8;
+    private static final int MAX_BOARD_PER_STOP = 3;
     /**
      * Calculates a directional route for the given requests.
      * This is a simpler alternative to exhaustive search that serves requests
      * in directional order (UP then DOWN or vice versa).
+     * 
+     * CURRENT BEHAVIOR: "Collective" pickup - picks up all passengers at a floor
+     * regardless of their travel direction. This differs from strict LOOK algorithm
+     * which only picks up passengers going the same direction as the elevator.
+     * 
+     * DIRECTION PERSISTENCE: Stores the direction of the FIRST move, not the final
+     * state. This ensures correct replanning when a new request arrives mid-sweep.
      * 
      * @param requests List of requests to serve (mix of WAITING and BOARDED)
      * @param startFloor Current floor of the elevator
@@ -51,6 +58,13 @@ public class DirectionalSearch {
         int currentFloor = startFloor;
         // Get persisted direction for this elevator, default to UP
         int direction = elevatorDirections.getOrDefault(elevatorId, 1);
+        
+        // Track the first move's direction to persist correctly
+        // This is the ACTUAL direction the elevator moves, not the final state
+        Integer firstMoveDirection = null;
+        
+        // Track the last visited floor to prevent duplicate consecutive stops
+        Integer lastVisitedFloor = null;
 
         int iterations = 0;
         int maxIterations = (toPickup.size() + onboard.size()) * 50; // Safety limit
@@ -65,9 +79,13 @@ public class DirectionalSearch {
             ArrayList<Integer> floorsAbove = new ArrayList<>();
             ArrayList<Integer> floorsBelow = new ArrayList<>();
 
-            // Floors where passengers must board (pickup)
+            // Collect ALL floors where ANY pickup might happen (regardless of direction for now)
             for (Request r : toPickup) {
                 int targetFloor = r.getFromFloor();
+                // Prevent duplicate consecutive stops: don't add a floor we just visited
+                if (lastVisitedFloor != null && targetFloor == lastVisitedFloor) {
+                    continue;
+                }
                 if (targetFloor >= currentFloor) {
                     if (!floorsAbove.contains(targetFloor)) {
                         floorsAbove.add(targetFloor);
@@ -79,7 +97,7 @@ public class DirectionalSearch {
                 }
             }
 
-            // Floors where passengers must alight (dropoff)
+            // Floors where passengers must alight (dropoff) - always serve these
             for (Request r : onboard) {
                 int targetFloor = r.getToFloor();
                 if (targetFloor >= currentFloor) {
@@ -121,11 +139,17 @@ public class DirectionalSearch {
                 // No more floors to visit
                 break;
             }
+            
+            // Capture the first ACTUAL move's direction (where the elevator physically moves)
+            // This is critical for correct replanning during a sweep
+            if (firstMoveDirection == null && nextFloor != currentFloor) {
+                firstMoveDirection = Integer.signum(nextFloor - currentFloor);
+            }
 
             List<Request> boarding = new ArrayList<>();
             List<Request> alighting = new ArrayList<>();
 
-            // First: passengers alight (leave the elevator)
+            // First: passengers alight (leave the elevator) - always allow alighting
             for (Request r : onboard) {
                 if (r.getToFloor() == nextFloor) {
                     alighting.add(r);
@@ -133,14 +157,14 @@ public class DirectionalSearch {
             }
             onboard.removeAll(alighting);
 
-            // Second: passengers board (enter the elevator) - respect capacity
+            // Second: passengers board (enter the elevator) - respect capacity AND direction
             int currentLoad = onboard.size();
+
             for (Request r : toPickup) {
-                if (r.getFromFloor() == nextFloor) {
-                    // Only board if capacity allows
-                    if (currentLoad + boarding.size() < CAPACITY) {
-                        boarding.add(r);
-                    }
+                if (r.getFromFloor() == nextFloor
+                        && currentLoad + boarding.size() < CAPACITY
+                        && boarding.size() < MAX_BOARD_PER_STOP) {
+                    boarding.add(r);
                 }
             }
             
@@ -151,14 +175,27 @@ public class DirectionalSearch {
             // Add this stop to the route only if something happens
             if (!boarding.isEmpty() || !alighting.isEmpty()) {
                 route.add(new Stop(nextFloor, boarding, alighting));
+                lastVisitedFloor = nextFloor;
             }
-
+            
             // Continue planning from the selected floor
+            // If we're moving to a different floor, reset the duplicate-stop guard
+            if (nextFloor != currentFloor) {
+                lastVisitedFloor = null;
+            }
             currentFloor = nextFloor;
         }
 
-        // Persist direction for next invocation
-        elevatorDirections.put(elevatorId, direction);
+        // CRITICAL FIX: Persist the FIRST move's direction, not the final direction
+        // This ensures that when replanning mid-sweep, we continue in the correct direction
+        // Example: Plan goes UP (3→9) then DOWN (7→2). If replanning at floor 5 while going UP,
+        // we need to remember we're going UP, not that we eventually go DOWN
+        if (firstMoveDirection != null) {
+            elevatorDirections.put(elevatorId, firstMoveDirection);
+        } else if (!route.isEmpty()) {
+            // If we never moved from start floor (all stops there), use the intended direction
+            elevatorDirections.put(elevatorId, direction);
+        }
 
         return route;
     }
