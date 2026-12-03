@@ -1,8 +1,9 @@
 package dispatcher.devices.keypad;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
+import java.util.List;
 
 import org.junit.jupiter.api.AfterEach;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -17,7 +18,7 @@ class KeypadTest {
     void startBrain() throws Exception {
         server = new BrainServer(0, 10, 2);   // port 0: any free port
         server.start();
-        keypad = new Keypad(2, 10, "http://localhost:" + server.port());
+        keypad = new Keypad(2, List.of(new Keypad.Group(1, 10, "http://localhost:" + server.port())));
     }
 
     @AfterEach
@@ -53,7 +54,7 @@ class KeypadTest {
         int deadPort = gone.port();
         gone.stop();
 
-        Keypad offline = new Keypad(2, 10, "http://localhost:" + deadPort);
+        Keypad offline = new Keypad(2, List.of(new Keypad.Group(1, 10, "http://localhost:" + deadPort)));
         offline.press(6);
         assertEquals("Brain unavailable", offline.getScreen());
     }

@@ -54,6 +54,11 @@ public class BrainCore {
     private final double[] travelTable;
 
     public BrainCore(int nFloors, int nCars) {
+        this(nFloors, nCars, "");
+    }
+
+    // carSuffix is added to every car id: "2" gives A2, B2, ... (the sector number)
+    public BrainCore(int nFloors, int nCars, String carSuffix) {
         this.nFloors = nFloors;
         this.nCars = nCars;
         this.search = new Search(nFloors);
@@ -62,7 +67,7 @@ public class BrainCore {
         travelTable = new TravelModel().buildTravelTable(nFloors);
 
         for(int i = 0; i < nCars; i++) {
-            Car car = new Car(String.valueOf((char)('A' + i)), 1);
+            Car car = new Car((char)('A' + i) + carSuffix, 1);
             carPlans.put(car.getId(), new CarPlan(car, false));
         }
     }

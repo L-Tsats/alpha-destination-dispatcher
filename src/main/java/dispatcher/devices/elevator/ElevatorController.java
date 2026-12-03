@@ -4,6 +4,7 @@ import java.io.IOException;
 
 import dispatcher.api.BrainApiClient;
 import dispatcher.api.dto.NextDestinationResponse;
+import dispatcher.building.Building;
 import dispatcher.timing.Dwell;
 import dispatcher.timing.RunClock;
 import dispatcher.timing.TravelModel;
@@ -14,17 +15,26 @@ public class ElevatorController implements Runnable {
     private final BrainApiClient client;
     private final double[] travelTable;
     private final Elevator elevator;
+    private final int sector;              // used to report building floor numbers (log, door events)
+    private final DoorListener doorListener; // told when the doors open; null = nobody listening
 
     public ElevatorController(String id, int nFloors, String brainUrl) {
+        this(id, nFloors, brainUrl, 0, null);
+    }
+
+    // For a tower sector: nFloors and every floor the brain sends are the sector's own (1-based)
+    public ElevatorController(String id, int nFloors, String brainUrl, int sector, DoorListener doorListener) {
         this.elevator = new Elevator(id, 1);   // always starts at floor 1 (the brain assumes it)
         this.client = new BrainApiClient(brainUrl);
         this.travelTable = new TravelModel().buildTravelTable(nFloors);
+        this.sector = sector;
+        this.doorListener = doorListener;
     }
 
     // The elevator's life: ask the brain where to go, go there, ask again. Forever.
     @Override
     public void run() {
-        log("ready at floor " + elevator.getCurrentFloor());
+        log("ready at floor " + Building.toGlobal(elevator.getCurrentFloor(), sector));
         while (true) {
             try {
                 // ask the brain where to go next (the brain holds the call open up to ~25 s if there is nothing to do)
@@ -56,7 +66,9 @@ public class ElevatorController implements Runnable {
 
             elevator.setCurrentFloor(targetFloor);
         }
-        log("at floor " + targetFloor + ", doors open");
+        int floorInBuilding = Building.toGlobal(targetFloor, sector);
+        log("at floor " + floorInBuilding + ", doors open");
+        if (doorListener != null) doorListener.doorsOpened(elevator.getId(), floorInBuilding);
 
         // Fixed dwell: the same value the brain uses for its predictions
         elevator.setCurrentState(ElevatorState.DOORS_OPEN);
@@ -76,7 +88,7 @@ public class ElevatorController implements Runnable {
     }
 
     private void displayTargetFloor(int targetFloor) {
-        log("next floor: " + targetFloor);
+        log("next floor: " + Building.toGlobal(targetFloor, sector));
     }
 
     // Every line starts with the elevator's id, so several elevators in one console stay readable

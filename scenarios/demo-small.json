@@ -1,0 +1,42 @@
+{
+  "name": "demo-small",
+  "building": "SMALL",
+  "lengthMinutes": 2,
+  "passengers": [
+    {
+      "count": 1,
+      "from": 1,
+      "to": 7,
+      "time": 0.0,
+      "weight": 80.0
+    },
+    {
+      "count": 1,
+      "from": 8,
+      "to": 2,
+      "time": 0.2,
+      "weight": 80.0
+    },
+    {
+      "count": 1,
+      "from": 1,
+      "to": 5,
+      "time": 0.35,
+      "weight": 80.0
+    },
+    {
+      "count": 1,
+      "from": 6,
+      "to": 1,
+      "time": 0.5,
+      "weight": 80.0
+    },
+    {
+      "count": 1,
+      "from": 4,
+      "to": 8,
+      "time": 1.0,
+      "weight": 80.0
+    }
+  ]
+}

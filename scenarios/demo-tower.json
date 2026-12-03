@@ -1,0 +1,56 @@
+{
+  "name": "demo-tower",
+  "building": "TOWER",
+  "lengthMinutes": 2,
+  "passengers": [
+    {
+      "count": 1,
+      "from": 1,
+      "to": 30,
+      "time": 0.0,
+      "weight": 80.0
+    },
+    {
+      "count": 1,
+      "from": 5,
+      "to": 70,
+      "time": 0.1,
+      "weight": 80.0
+    },
+    {
+      "count": 1,
+      "from": 100,
+      "to": 10,
+      "time": 0.2,
+      "weight": 80.0
+    },
+    {
+      "count": 1,
+      "from": 40,
+      "to": 60,
+      "time": 0.3,
+      "weight": 80.0
+    },
+    {
+      "count": 1,
+      "from": 150,
+      "to": 199,
+      "time": 0.5,
+      "weight": 80.0
+    },
+    {
+      "count": 1,
+      "from": 85,
+      "to": 119,
+      "time": 0.7,
+      "weight": 80.0
+    },
+    {
+      "count": 1,
+      "from": 1,
+      "to": 120,
+      "time": 1.0,
+      "weight": 80.0
+    }
+  ]
+}

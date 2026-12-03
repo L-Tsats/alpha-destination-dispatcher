@@ -32,18 +32,24 @@ public class BrainServer {
     private long pollTimeoutMs = 25_000;
     private final int nFloors;
     private final int nCars;
+    private final String carSuffix;
     private PrintWriter eventLog = null;   // null = no log
 
     public BrainServer(int port, int nFloors, int nCars) throws IOException {
+        this(port, nFloors, nCars, "");
+    }
+
+    // carSuffix names the cars: "2" gives A2, B2, ... (one server per sector)
+    public BrainServer(int port, int nFloors, int nCars, String carSuffix) throws IOException {
         this.nFloors = nFloors;
         this.nCars = nCars;
-        brain = new BrainCore(nFloors, nCars);
+        this.carSuffix = carSuffix;
+        brain = new BrainCore(nFloors, nCars, carSuffix);
         server = HttpServer.create(new InetSocketAddress(port), 0);
         server.createContext("/api/requests", this::handleRequest);
         server.createContext("/api/elevators/", this::handleElevator);
 
         // One thread per open request, so a waiting elevator never blocks a keypad request.
-        // Plain threads, not virtual ones: on JDK 21 a virtual thread waiting inside
         // synchronized stays pinned to its carrier thread.
         executor = Executors.newCachedThreadPool();
         server.setExecutor(executor);
@@ -96,7 +102,7 @@ public class BrainServer {
     public boolean allIdle() {
         synchronized (brain) {
             for (int i = 0; i < nCars; i++) {
-                if (!brain.getCar(String.valueOf((char) ('A' + i))).isIdle()) return false;
+                if (!brain.getCar((char) ('A' + i) + carSuffix).isIdle()) return false;
             }
             return true;
         }
@@ -133,7 +139,7 @@ public class BrainServer {
                     "to", req.getToFloor(), "elevator", ack.elevatorId()));
             brain.notifyAll();
         }
-        AssignmentResponse assignment = new AssignmentResponse(ack.elevatorId());
+        AssignmentResponse assignment = new AssignmentResponse(ack.elevatorId(), ack.requestId());
         sendJson(exchange, 200, gson.toJson(assignment));
     }
 

@@ -9,6 +9,7 @@ import java.util.PriorityQueue;
 import java.util.Random;
 import java.util.Set;
 
+import dispatcher.building.Building;
 import dispatcher.dispatch.brain.BrainCore;
 import dispatcher.dispatch.eval.PlanEvaluation;
 import dispatcher.dispatch.eval.Request;
@@ -26,7 +27,10 @@ import dispatcher.sim.traffic.Passenger;
 public class Runner {
     private final int nFloors;
     private final int totalCars;
-    private BrainCore brain;
+    private final Building building;          // null: one brain with nFloors and totalCars (the old way)
+    private BrainCore brain;                  // the first (or only) sector's brain
+    private List<BrainCore> brains;           // sector -> its brain
+    private Map<String, Integer> sectorOfCar; // car id -> its sector
 
     // Settings, forwarded to a fresh BrainCore at the start of every run
     private Double fixedSearchSeconds = null;
@@ -56,18 +60,48 @@ public class Runner {
     public Runner(int nFloors, int totalCars) {
         this.nFloors = nFloors;
         this.totalCars = totalCars;
+        this.building = null;
+    }
+
+    // One of the three buildings. TOWER runs one brain per sector and passengers change at boundary floors.
+    public Runner(Building building) {
+        this.nFloors = building.floors();
+        this.totalCars = building.cars();
+        this.building = building;
     }
 
     public PlanEvaluation run(List<Passenger> passengers, boolean directionalSearch) {
-        brain = new BrainCore(nFloors, totalCars);
-        brain.setDirectionalSearch(directionalSearch);
-        brain.setFixedSearchSeconds(fixedSearchSeconds);
-        brain.setBudgetOverride(budgetOverride);
-        brain.setReSearchBudgetOverride(reSearchBudgetOverride);
-        brain.setReSearchEnabled(reSearchEnabled);
-        brain.setUseInsertionAssignment(useInsertionAssignment);
+        brains = new ArrayList<>();
+        sectorOfCar = new HashMap<>();
+        int sectors = building == null ? 1 : building.sectorCount();
+        for (int s = 0; s < sectors; s++) {
+            String suffix = building == null ? "" : String.valueOf(s + 1);
+            int floors = building == null ? nFloors : building.sectorFloors(s);
+            int cars = building == null ? totalCars : building.carsPerSector();
+            BrainCore b = new BrainCore(floors, cars, suffix);
+            b.setDirectionalSearch(directionalSearch);
+            b.setFixedSearchSeconds(fixedSearchSeconds);
+            b.setBudgetOverride(budgetOverride);
+            b.setReSearchBudgetOverride(reSearchBudgetOverride);
+            b.setReSearchEnabled(reSearchEnabled);
+            b.setUseInsertionAssignment(useInsertionAssignment);
+            brains.add(b);
+            for (int i = 0; i < cars; i++) {
+                sectorOfCar.put((char) ('A' + i) + suffix, s);
+            }
+        }
+        brain = brains.get(0);
 
         return executeSimulation(passengers);
+    }
+
+    private boolean sectored() {
+        return brains.size() > 1;
+    }
+
+    // Request ids restart at r-00001 in every sector's brain, so the sim's own keys get the sector in front
+    private String key(int sector, String requestId) {
+        return sectored() ? "S" + (sector + 1) + " " + requestId : requestId;
     }
 
     /**
@@ -87,11 +121,16 @@ public class Runner {
 
         // The sim's view of reality
         Map<String, Passenger> passengerById = new HashMap<>();   // request id -> the party behind it
-        Map<Passenger, String> originalId = new HashMap<>();      // party -> id of its FIRST request
         Map<String, Set<String>> inside = new HashMap<>();        // elevator -> request ids truly inside
         Map<String, Double> loadKg = new HashMap<>();             // elevator -> true load
-        Map<String, Double> trueWaits = new HashMap<>();          // keyed by the party's first request id
-        Map<String, Double> trueJourneys = new HashMap<>();
+        Map<String, Integer> hopOf = new HashMap<>();             // request id -> floor that ride ends on
+        Map<Passenger, Integer> standingOn = new HashMap<>();     // party -> transfer floor it is waiting on
+        Map<Passenger, Double> legStart = new HashMap<>();        // party -> when it reached its current keypad
+        // Per RIDE (what the brains are judged on): keyed by the first request id of that ride,
+        // so a party that stepped out and re-requested keeps its first id (and its true wait).
+        Map<Passenger, String> rideId = new HashMap<>();          // party -> first request id of its current ride
+        Map<String, Double> rideWaits = new HashMap<>();
+        Map<String, Double> rideJourneys = new HashMap<>();
         overweightDepartures = 0;
         overweightChecks = 0;
         stepOuts = 0;
@@ -114,9 +153,17 @@ public class Runner {
                     Event next = eventLine.peek();
                     Double nextTime = next == null ? null : next.getTime();
 
-                    BrainCore.Ack ack = brain.submit(p.getFromFloor(), p.getToFloor(), clock, nextTime);
-                    passengerById.put(ack.requestId(), p);
-                    originalId.putIfAbsent(p, ack.requestId());   // a re-request keeps the first id
+                    // Where the party stands now (a transfer floor after an earlier ride) and where this ride goes
+                    int from = standingOn.getOrDefault(p, p.getFromFloor());
+                    int sector = sectored() ? Building.sectorOf(nFloors, from, p.getToFloor()) : 0;
+                    int hop = sectored() ? Building.nextHop(nFloors, from, p.getToFloor()) : p.getToFloor();
+                    BrainCore b = brains.get(sector);
+
+                    BrainCore.Ack ack = b.submit(Building.toLocal(from, sector), Building.toLocal(hop, sector), clock, nextTime);
+                    String id = key(sector, ack.requestId());
+                    passengerById.put(id, p);
+                    hopOf.put(id, hop);
+                    rideId.putIfAbsent(p, id);       // a re-request keeps the ride's first id; a transfer starts a new ride
 
                     if (ack.wakeAt() != null) {
                         eventLine.add(new Event(ack.wakeAt(), null, EventType.ELEVATOR_REQUEST, ack.elevatorId()));
@@ -124,30 +171,43 @@ public class Runner {
                 }
                 case ELEVATOR_REQUEST -> {
                     String carId = nextEvent.getCarId();
-                    if (brain.nextDestination(carId, clock) == null) {
+                    int sector = sectorOfCar.get(carId);
+                    BrainCore b = brains.get(sector);
+                    if (b.nextDestination(carId, clock) == null) {
                         break; // No more stops, the elevator is now idle
                     }
 
                     // --- what really happens at this stop ---
-                    Stop s = brain.lastStop(carId);
-                    double arrival = brain.lastArrival(carId);
+                    Stop s = b.lastStop(carId);
+                    double arrival = b.lastArrival(carId);
                     Set<String> in = inside.computeIfAbsent(carId, k -> new LinkedHashSet<>());
                     double load = loadKg.getOrDefault(carId, 0.0);
 
                     // 1. People get off. A stale request (its party stepped out earlier) is not inside: skip it.
+                    //    Someone getting off on a transfer floor presses that floor's keypad right away.
                     for (Request r : s.getAlighting()) {
-                        if (in.remove(r.getRequestId())) {
-                            Passenger p = passengerById.get(r.getRequestId());
+                        String id = key(sector, r.getRequestId());
+                        if (in.remove(id)) {
+                            Passenger p = passengerById.get(id);
                             load -= p.getWeight();
-                            trueJourneys.put(originalId.get(p), arrival - p.getTime() * 60);
+                            int hop = hopOf.get(id);
+                            double since = legStart.getOrDefault(p, p.getTime() * 60);
+                            rideJourneys.put(rideId.get(p), arrival - since);   // this ride is done
+                            if (hop != p.getToFloor()) {
+                                rideId.remove(p);                               // the next press is a new ride
+                                standingOn.put(p, hop);
+                                legStart.put(p, arrival);
+                                eventLine.add(new Event(arrival, p, EventType.KEYPAD_REQUEST, null));
+                            }
                         }
                     }
 
                     // 2. Everyone waiting here boards
                     List<Request> boarded = new ArrayList<>(s.getBoarding());
                     for (Request r : boarded) {
-                        in.add(r.getRequestId());
-                        load += passengerById.get(r.getRequestId()).getWeight();
+                        String id = key(sector, r.getRequestId());
+                        in.add(id);
+                        load += passengerById.get(id).getWeight();
                     }
 
                     // 3. Overweight: one weight check per pass. If over, ONE newcomer from this floor steps out
@@ -158,26 +218,29 @@ public class Runner {
                     while (load > ratingKg && !boarded.isEmpty() && in.size() > 1) {
                         int pick = randomStepOut ? stepOutRandom.nextInt(boarded.size()) : boarded.size() - 1;
                         Request out = boarded.remove(pick);
-                        in.remove(out.getRequestId());
-                        Passenger p = passengerById.get(out.getRequestId());
+                        String outId = key(sector, out.getRequestId());
+                        in.remove(outId);
+                        Passenger p = passengerById.get(outId);
                         load -= p.getWeight();
                         outHere++;
                     }
-                    double departure = brain.getCar(carId).getNextDecisionTime() + outHere * recheckSeconds;
+                    double departure = b.getCar(carId).getNextDecisionTime() + outHere * recheckSeconds;
 
                     // 4. Those who stepped out press the keypad again a little later
                     for (Request r : s.getBoarding()) {
                         if (!boarded.contains(r)) {
-                            Passenger p = passengerById.get(r.getRequestId());
+                            Passenger p = passengerById.get(key(sector, r.getRequestId()));
                             eventLine.add(new Event(departure + reRequestDelaySeconds, p, EventType.KEYPAD_REQUEST, null));
                         }
                     }
                     stepOuts += outHere;
 
-                    // 5. True waits for those who really got in
+                    // 5. True waits for those who really got in, per ride
+                    //    (a ride's wait counts from when the party reached its keypad, step-outs included).
                     for (Request r : boarded) {
-                        Passenger p = passengerById.get(r.getRequestId());
-                        trueWaits.put(originalId.get(p), arrival - p.getTime() * 60);
+                        Passenger p = passengerById.get(key(sector, r.getRequestId()));
+                        double since = legStart.getOrDefault(p, p.getTime() * 60);
+                        rideWaits.put(rideId.get(p), arrival - since);
                     }
 
                     // 6. What the weight sensor reads when the doors close
@@ -191,41 +254,50 @@ public class Runner {
             }
         }
 
-        return new PlanEvaluation(trueWaits, trueJourneys);
+        return new PlanEvaluation(rideWaits, rideJourneys);
     }
 
     // The brain's own view (includes stale requests of parties that stepped out)
+    // With sectors: every ride separately, keyed "S2 r-00001"
     public PlanEvaluation getBrainResult() {
-        return brain.result();
+        if (!sectored()) return brain.result();
+        Map<String, Double> waits = new HashMap<>();
+        Map<String, Double> journeys = new HashMap<>();
+        for (int s = 0; s < brains.size(); s++) {
+            PlanEvaluation r = brains.get(s).result();
+            for (var e : r.getPickupWaits().entrySet()) waits.put(key(s, e.getKey()), e.getValue());
+            for (var e : r.getDeliveryWaits().entrySet()) journeys.put(key(s, e.getKey()), e.getValue());
+        }
+        return new PlanEvaluation(waits, journeys);
     }
 
-    // Getters / Setters
+    // Getters / Setters (with sectors: totals are summed, maxima are the max over all sectors' brains)
     public int getNFloors() {
         return nFloors;
     }
 
     public int getOverdueSearches() {
-        return brain.getOverdueSearches();
+        return brains.stream().mapToInt(BrainCore::getOverdueSearches).sum();
     }
 
     public double getTotalSearchMs() {
-        return brain.getTotalSearchMs();
+        return brains.stream().mapToDouble(BrainCore::getTotalSearchMs).sum();
     }
 
     public double getMaxSearchMs() {
-        return brain.getMaxSearchMs();
+        return brains.stream().mapToDouble(BrainCore::getMaxSearchMs).max().orElse(0);
     }
 
     public int getMaxPending() {
-        return brain.getMaxPending();
+        return brains.stream().mapToInt(BrainCore::getMaxPending).max().orElse(0);
     }
 
     public double getTotalAssignMs() {
-        return brain.getTotalAssignMs();
+        return brains.stream().mapToDouble(BrainCore::getTotalAssignMs).sum();
     }
 
     public double getMaxAssignMs() {
-        return brain.getMaxAssignMs();
+        return brains.stream().mapToDouble(BrainCore::getMaxAssignMs).max().orElse(0);
     }
 
     public int getOverweightDepartures() {
