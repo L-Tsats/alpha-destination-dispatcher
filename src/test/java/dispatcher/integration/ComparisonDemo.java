@@ -20,12 +20,14 @@ public class ComparisonDemo {
 
         // Define a passenger scenario
         List<Passenger> passengers = List.of(
-            new Passenger(1, 3, 9, 1.0, 80.0),
-            new Passenger(1, 5, 7, 1.05, 80.0),
-            new Passenger(1, 2, 4, 1.10, 80.0),
-            new Passenger(1, 10, 15, 1.15, 80.0),
-            new Passenger(1, 12, 20, 1.20, 80.0),
-            new Passenger(1, 8, 25, 1.25, 80.0)
+            new Passenger(1, 3, 30, 1.00, 80.0),
+            new Passenger(1, 17, 2, 1.03, 80.0),
+            new Passenger(1, 30, 6, 1.06, 80.0),
+            new Passenger(1, 6, 25, 1.09, 80.0),
+            new Passenger(1, 22, 4, 1.12, 80.0),
+            new Passenger(1, 14, 35, 1.15, 80.0),
+            new Passenger(1, 35, 8, 1.18, 80.0),
+            new Passenger(1, 9, 28, 1.21, 80.0)
         );
 
         System.out.println("Test Scenario: 6 passengers, 3 elevators, 40 floors");

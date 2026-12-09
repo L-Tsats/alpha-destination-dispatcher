@@ -68,36 +68,62 @@ public class DirectionalSearch {
 
         int iterations = 0;
         int maxIterations = (toPickup.size() + onboard.size()) * 50; // Safety limit
+        int consecutiveNoProgress = 0; // Track when we're stuck
+        int lastToPickupSize = toPickup.size();
+        int lastOnboardSize = onboard.size();
 
         // Continue until all passengers are delivered
         while (!toPickup.isEmpty() || !onboard.isEmpty()) {
             if (++iterations > maxIterations) {
-                // Safety: prevent infinite loops
+                // FIX Problem C: Log incomplete route instead of silently returning
+                System.err.println("WARNING: DirectionalSearch iteration limit reached for elevator " + elevatorId);
+                System.err.println("  Unserved passengers: " + toPickup.size() + ", Still onboard: " + onboard.size());
+                // Return what we have - better to serve some than fail completely
                 break;
             }
+
+            // Detect if we're stuck (no progress for multiple iterations)
+            if (toPickup.size() == lastToPickupSize && onboard.size() == lastOnboardSize) {
+                consecutiveNoProgress++;
+                if (consecutiveNoProgress > 5) {
+                    System.err.println("WARNING: DirectionalSearch stuck (no progress) for elevator " + elevatorId);
+                    System.err.println("  Unserved passengers: " + toPickup.size() + ", Still onboard: " + onboard.size());
+                    break;
+                }
+            } else {
+                consecutiveNoProgress = 0;
+            }
+            lastToPickupSize = toPickup.size();
+            lastOnboardSize = onboard.size();
 
             ArrayList<Integer> floorsAbove = new ArrayList<>();
             ArrayList<Integer> floorsBelow = new ArrayList<>();
 
-            // Collect ALL floors where ANY pickup might happen (regardless of direction for now)
-            for (Request r : toPickup) {
-                int targetFloor = r.getFromFloor();
-                // Prevent duplicate consecutive stops: don't add a floor we just visited
-                if (lastVisitedFloor != null && targetFloor == lastVisitedFloor) {
-                    continue;
-                }
-                if (targetFloor >= currentFloor) {
-                    if (!floorsAbove.contains(targetFloor)) {
-                        floorsAbove.add(targetFloor);
+            // FIX Problem B: Check if we can board anyone (capacity available)
+            int currentLoad = onboard.size();
+            boolean hasCapacity = currentLoad < CAPACITY;
+
+            // Collect pickup floors only if we have capacity
+            if (hasCapacity) {
+                for (Request r : toPickup) {
+                    int targetFloor = r.getFromFloor();
+                    // FIX Problem A: Don't add floor we just visited (prevent consecutive duplicates)
+                    if (lastVisitedFloor != null && targetFloor == lastVisitedFloor) {
+                        continue;
                     }
-                } else {
-                    if (!floorsBelow.contains(targetFloor)) {
-                        floorsBelow.add(targetFloor);
+                    if (targetFloor >= currentFloor) {
+                        if (!floorsAbove.contains(targetFloor)) {
+                            floorsAbove.add(targetFloor);
+                        }
+                    } else {
+                        if (!floorsBelow.contains(targetFloor)) {
+                            floorsBelow.add(targetFloor);
+                        }
                     }
                 }
             }
 
-            // Floors where passengers must alight (dropoff) - always serve these
+            // Floors where passengers must alight (dropoff) - ALWAYS collect these
             for (Request r : onboard) {
                 int targetFloor = r.getToFloor();
                 if (targetFloor >= currentFloor) {
@@ -157,8 +183,9 @@ public class DirectionalSearch {
             }
             onboard.removeAll(alighting);
 
-            // Second: passengers board (enter the elevator) - respect capacity AND direction
-            int currentLoad = onboard.size();
+            // Second: passengers board (enter the elevator) - respect capacity
+            // Note: currentLoad updated after alighting
+            currentLoad = onboard.size();
 
             for (Request r : toPickup) {
                 if (r.getFromFloor() == nextFloor
@@ -175,15 +202,20 @@ public class DirectionalSearch {
             // Add this stop to the route only if something happens
             if (!boarding.isEmpty() || !alighting.isEmpty()) {
                 route.add(new Stop(nextFloor, boarding, alighting));
+                // Mark this floor as just visited
                 lastVisitedFloor = nextFloor;
             }
             
-            // Continue planning from the selected floor
-            // If we're moving to a different floor, reset the duplicate-stop guard
-            if (nextFloor != currentFloor) {
+            // Update currentFloor
+            int previousFloor = currentFloor;
+            currentFloor = nextFloor;
+            
+            // FIX Problem A: Only reset lastVisitedFloor when we move AWAY from it
+            // If we moved to a different floor, we can revisit the previous floor later
+            if (previousFloor != currentFloor && lastVisitedFloor != null && lastVisitedFloor != currentFloor) {
+                // We moved away from the last visited floor, so it's ok to revisit it now
                 lastVisitedFloor = null;
             }
-            currentFloor = nextFloor;
         }
 
         // CRITICAL FIX: Persist the FIRST move's direction, not the final direction
