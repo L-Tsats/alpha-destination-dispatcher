@@ -22,7 +22,8 @@ public class ScenarioCreator {
     public static void main(String[] args) throws Exception { // TODO 1: Replace later with a GUI
         Scanner in = new Scanner(System.in);
         System.out.println("=== Scenario creator ===");
-
+        
+        // --- scenario name and file --- gui
         String name = askName(in, "my-scenario");
         Path out = Path.of("scenarios", name + ".json");
         OUTER:
@@ -54,6 +55,7 @@ public class ScenarioCreator {
             }
         }
         
+        // --- building, length, traffic, seed --- gui
         System.out.println("Building: 1) SMALL  20 floors, 2 cars   2) MEDIUM  40 floors, 4 cars   3) TOWER  200 floors, 20 cars");
         Building building = switch (askInt(in, "Choose 1-3", 1, 3, 1)) {
             case 2 -> Building.MEDIUM;
