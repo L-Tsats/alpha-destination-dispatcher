@@ -1,9 +1,18 @@
 package dispatcher.sim.live;
 
+import java.io.IOException;
+import java.io.PrintWriter;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import dispatcher.building.Building;
 import dispatcher.devices.keypad.Keypad;
@@ -13,6 +22,8 @@ import dispatcher.timing.RunClock;
 // The simulated crowd of a LIVE run (the real-time counterpart of sim/runner/Runner):
 // each passenger presses the real keypads at their time, and changes cars at transfer floors
 // by watching their car's doors on the DoorBoard.
+// Every log line of a passenger starts with its label (P1, P2, ... from the scenario; M1, M2, ... typed
+// by hand with rideNow), so searching the log for "M1 " shows one passenger's whole trip.
 public class KeypadFeeder {
     private static final long GIVE_UP_PER_LEG_MS = 10 * 60_000L;   // safety: a car that never comes
 
@@ -20,6 +31,19 @@ public class KeypadFeeder {
     private final List<Passenger> passengers;   // sorted by time
     private final int nFloors;
     private final DoorBoard doorBoard;          // passengers watch their car's doors here
+    private final long start = System.nanoTime();   // the scenario's minute 0 (Main calls run() right after building us)
+    private final AtomicInteger manualCount = new AtomicInteger();   // M1, M2, ... (rideNow can be called from any thread)
+
+    // ---------- whole trips, as the passenger lives them (sim side, NOT the brains' numbers) ----------
+    // Times are seconds since the scenario's minute 0. NaN = didn't happen (yet).
+    // pressed: first keypad press; pickup: first car opens on the origin floor; arrived: doors open on the destination.
+    // status: unfinished (run ended before the trip did) / arrived / not-assigned (keypad refused or brain down) / gave-up (car never came)
+    public record Trip(String label, int from, int to, int hops, double pressed, double pickup, double arrived, String status) {
+        public double waitSeconds() { return pickup - pressed; }
+        public double journeySeconds() { return arrived - pressed; }
+    }
+
+    private final Map<String, Trip> trips = new ConcurrentHashMap<>();   // label -> latest state (passenger threads write)
 
     // brainUrl: the first sector's brain; in the tower sector s listens on that port + s.
     // doorBoard: the same board the elevators announce their door openings to.
@@ -48,13 +72,12 @@ public class KeypadFeeder {
         this.nFloors = nFloors;
     }
 
-    // Returns when every passenger has pressed their LAST keypad (or given up).
-    // Their last ride is then in a brain's hands; Main waits for the elevators to go idle.
+    // Returns when every scenario passenger has arrived (or given up).
     public void run() throws InterruptedException {
-        long start = System.nanoTime();
         List<Thread> threads = new ArrayList<>();
         for (Passenger p : passengers) {
-            Thread t = new Thread(() -> ride(p, start), "passenger-" + threads.size());
+            String label = "P" + (threads.size() + 1);
+            Thread t = new Thread(() -> ride(p, label), "passenger-" + label);
             t.setDaemon(true);
             t.start();
             threads.add(t);
@@ -64,7 +87,23 @@ public class KeypadFeeder {
         }
     }
 
-    private void ride(Passenger p, long start) {
+    // A passenger typed by hand: shows up now on `from`, wants `to`. Returns its label (M1, M2, ...).
+    // The ride runs on its own thread, exactly like a scenario passenger's.
+    public String rideNow(int from, int to) {
+        if (from < 1 || from > nFloors || to < 1 || to > nFloors) {
+            throw new IllegalArgumentException("floors must be 1-" + nFloors);
+        }
+        if (from == to) throw new IllegalArgumentException("from and to are the same floor");
+        String label = "M" + manualCount.incrementAndGet();
+        double nowMinutes = (System.nanoTime() - start) / 60e9;
+        Passenger p = new Passenger(1, from, to, nowMinutes, 80.0);
+        Thread t = new Thread(() -> ride(p, label), "passenger-" + label);
+        t.setDaemon(true);
+        t.start();
+        return label;
+    }
+
+    private void ride(Passenger p, String label) {
         try {
             // sleep until the passenger shows up in the scenario (p.getTime() is in minutes)
             long arrivalMs = (long) (p.getTime() * 60_000L);
@@ -72,6 +111,9 @@ public class KeypadFeeder {
             if (sleepMs > 0) Thread.sleep(sleepMs);
 
             int at = p.getFromFloor();
+            int hops = 0;
+            double pressed = Double.NaN;
+            double pickup = Double.NaN;
 
             while (true) {
                 // the passenger knows where they are going: they type their destination if this floor's
@@ -85,23 +127,87 @@ public class KeypadFeeder {
                 synchronized (keypad) {
                     keypad.press(hop);
                     String goal = hop == p.getToFloor() ? "" : " (going to " + p.getToFloor() + ")";
-                    System.out.println(RunClock.stamp() + " Floor " + at + " -> " + hop + goal + ": " + keypad.getScreen());
+                    String id = keypad.getLastRequestId() == null ? "" : " [" + keypad.getLastRequestId() + "]";
+                    log(label, "Floor " + at + " -> " + hop + goal + ": " + keypad.getScreen() + id);
                     car = keypad.getLastElevatorId();
                 }
-                if (car == null) return;             // rejected or brain down: this passenger stops here
-                if (hop == p.getToFloor()) return;   // no transfer ahead: the brain takes it from here
+                if (Double.isNaN(pressed)) pressed = now();
+                if (car == null) {                   // rejected or brain down: this passenger stops here
+                    note(label, p, hops, pressed, pickup, Double.NaN, "not-assigned");
+                    return;
+                }
+                hops++;
+                note(label, p, hops, pressed, pickup, Double.NaN, "unfinished");
 
-                // a transfer is ahead: watch our car. Get in when it opens on our floor,
-                // get out when it then opens on the transfer floor, and press again there.
+                // watch our car: get in when it opens on our floor, get out when it then opens on the hop floor
                 int next = doorBoard.waitFor(car, at, seen, GIVE_UP_PER_LEG_MS);
-                if (next < 0) return;                // car never came: give up
+                if (next < 0) {
+                    log(label, car + " never came to floor " + at + ", giving up");
+                    note(label, p, hops, pressed, pickup, Double.NaN, "gave-up");
+                    return;
+                }
+                if (Double.isNaN(pickup)) {
+                    pickup = now();
+                    note(label, p, hops, pressed, pickup, Double.NaN, "unfinished");
+                }
+                log(label, "in " + car + " at floor " + at);
                 next = doorBoard.waitFor(car, hop, next, GIVE_UP_PER_LEG_MS);
-                if (next < 0) return;
+                if (next < 0) {
+                    log(label, car + " never reached floor " + hop + ", giving up");
+                    note(label, p, hops, pressed, pickup, Double.NaN, "gave-up");
+                    return;
+                }
+
+                if (hop == p.getToFloor()) {
+                    log(label, "arrived at floor " + hop);
+                    note(label, p, hops, pressed, pickup, now(), "arrived");
+                    return;
+                }
+                log(label, "out of " + car + " at floor " + hop + ", changing cars");
                 at = hop;   // standing on the transfer floor: press again
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    // Seconds since the scenario's minute 0
+    private double now() {
+        return (System.nanoTime() - start) / 1e9;
+    }
+
+    private void note(String label, Passenger p, int hops, double pressed, double pickup, double arrived, String status) {
+        trips.put(label, new Trip(label, p.getFromFloor(), p.getToFloor(), hops, pressed, pickup, arrived, status));
+    }
+
+    // Every passenger's trip so far (scenario P1, P2, ... first, then manual M1, M2, ...)
+    public List<Trip> trips() {
+        List<Trip> list = new ArrayList<>(trips.values());
+        list.sort(Comparator.comparing((Trip t) -> t.label().charAt(0)).reversed()          // P before M
+                .thenComparingInt(t -> Integer.parseInt(t.label().substring(1))));
+        return list;
+    }
+
+    // One row per passenger, for a data frame: label,from,to,floors,hops,pressed_s,pickup_s,arrived_s,wait_s,journey_s,status
+    // Empty cell = didn't happen. Times include every transfer (the whole trip, as the passenger lived it).
+    public void writeTrips(Path file) throws IOException {
+        try (PrintWriter out = new PrintWriter(Files.newBufferedWriter(file, StandardCharsets.UTF_8))) {
+            out.println("label,from,to,floors,hops,pressed_s,pickup_s,arrived_s,wait_s,journey_s,status");
+            for (Trip t : trips()) {
+                out.println(String.join(",", t.label(), String.valueOf(t.from()), String.valueOf(t.to()),
+                        String.valueOf(Math.abs(t.to() - t.from())), String.valueOf(t.hops()),
+                        num(t.pressed()), num(t.pickup()), num(t.arrived()),
+                        num(t.waitSeconds()), num(t.journeySeconds()), t.status()));
+            }
+        }
+    }
+
+    private static String num(double v) {
+        return Double.isNaN(v) ? "" : String.format(Locale.ROOT, "%.2f", v);
+    }
+
+    private static void log(String label, String message) {
+        System.out.println(RunClock.stamp() + " " + label + " " + message);
     }
 
     public static void main(String[] args) throws InterruptedException {

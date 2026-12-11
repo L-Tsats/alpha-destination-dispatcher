@@ -17,6 +17,7 @@ public class ElevatorController implements Runnable {
     private final Elevator elevator;
     private final int sector;              // used to report building floor numbers (log, door events)
     private final DoorListener doorListener; // told when the doors open; null = nobody listening
+    private volatile int screen;             // the panel inside the car: the stop it's heading to (building floor number)
 
     public ElevatorController(String id, int nFloors, String brainUrl) {
         this(id, nFloors, brainUrl, 0, null);
@@ -29,6 +30,7 @@ public class ElevatorController implements Runnable {
         this.travelTable = new TravelModel().buildTravelTable(nFloors);
         this.sector = sector;
         this.doorListener = doorListener;
+        this.screen = Building.toGlobal(elevator.getCurrentFloor(), sector);   // before any stop: the floor it stands on
     }
 
     // The elevator's life: ask the brain where to go, go there, ask again. Forever.
@@ -56,6 +58,7 @@ public class ElevatorController implements Runnable {
 
     // Go to a floor and serve it: travel (if needed), open the doors, wait, close them.
     public void moveToFloor(int targetFloor) throws InterruptedException {
+        screen = Building.toGlobal(targetFloor, sector);   // the inside panel shows the new stop as soon as the car gets it
         // A stop at the floor we are already on still opens the doors (someone may be boarding here)
         if (targetFloor != elevator.getCurrentFloor()) {
             elevator.setCurrentState(ElevatorState.MOVING);
@@ -85,6 +88,11 @@ public class ElevatorController implements Runnable {
 
     public String getId() {
         return elevator.getId();
+    }
+
+    // What the panel inside the car shows: the stop it's heading to, or (stopped) the floor it's on
+    public int getScreen() {
+        return screen;
     }
 
     private void displayTargetFloor(int targetFloor) {

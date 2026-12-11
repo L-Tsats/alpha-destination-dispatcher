@@ -4,5 +4,5 @@ package dispatcher.devices.elevator;
 // The elevator only announces; it doesn't know or care who listens.
 public interface DoorListener {
     // car: e.g. "B1"; floor: building floor number (not the sector's own numbering)
-    void doorsOpened(String car, int floor);
+    public void doorsOpened(String car, int floor);
 }

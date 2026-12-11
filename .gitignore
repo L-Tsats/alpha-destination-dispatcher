@@ -19,3 +19,8 @@ Thumbs.db
 *.log
 *.tmp
 ``
+# Run outputs
+run-log.txt
+events*.jsonl
+trips.csv
+compare-modes.csv
