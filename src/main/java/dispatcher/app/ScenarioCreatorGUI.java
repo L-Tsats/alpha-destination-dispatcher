@@ -14,6 +14,7 @@ import javax.swing.JPanel;
 import javax.swing.JTextField;
 import javax.swing.SwingConstants;
 import javax.swing.border.TitledBorder;
+import javax.swing.UIManager;
 
 import dispatcher.building.Building;
 import dispatcher.sim.traffic.TrafficType;
@@ -33,6 +34,7 @@ public class ScenarioCreatorGUI extends JFrame{
     private final JButton addbtn = new JButton("Add");
     private final JButton deletebtn = new JButton("Delete");
     private final JButton changebtn = new JButton("Change");
+    private final JButton clearbtn = new JButton("Clear");
     private final LambdaCurvePanel graphPanel;
 
     public ScenarioCreatorGUI() {
@@ -66,6 +68,7 @@ public class ScenarioCreatorGUI extends JFrame{
         controlsPanel.add(addbtn);
         controlsPanel.add(deletebtn);
         controlsPanel.add(changebtn);
+        controlsPanel.add(clearbtn);
         JPanel rightcontroller = new JPanel();
         rightcontroller.add(controlsPanel);
         this.add(rightcontroller,BorderLayout.EAST);
@@ -79,10 +82,21 @@ public class ScenarioCreatorGUI extends JFrame{
         createbtn.setFocusable(false);
         openbtn.setFocusable(false);
         savebtn.setFocusable(false);
+        clearbtn.setFocusable(false);
+
+        //links the buttons to their methods 
+        KnotController controller = new KnotController(this, graphPanel, lambdafield, tfield, lengthfield);
+        addbtn.addActionListener(e -> controller.handleAdd());
+        deletebtn.addActionListener(e -> controller.handleDelete());
+        changebtn.addActionListener(e -> controller.handleChange());
+        clearbtn.addActionListener(e -> controller.handleClear());
+        lengthfield.addActionListener(e -> controller.handleLengthChange());
+
 
         this.setVisible(true);
     }
     public static void main(String[] args) {
+        UIManager.put("Button.focus", new Color(0, 0, 0, 0));
         new ScenarioCreatorGUI();
     }
 }

@@ -50,6 +50,9 @@ public class LambdaCurvePanel extends JPanel{
                     Knot k = knots.get(selectedIndex);
                     lambdaField.setText(String.valueOf(k.getLambda()));
                     tField.setText(String.valueOf(k.getStartMinute()));
+                    tField.setEnabled(k.getStartMinute() != 0);
+                } else {
+                    tField.setEnabled(true);
                 }
                 repaint();
             }
