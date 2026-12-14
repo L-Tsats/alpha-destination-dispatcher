@@ -1,8 +1,10 @@
 package dispatcher.dispatch.brain;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -11,9 +13,13 @@ import java.util.Set;
 
 import dispatcher.dispatch.assign.Insertion;
 import dispatcher.dispatch.assign.InsertionAssigner;
+import dispatcher.dispatch.eval.Capacity;
+import dispatcher.dispatch.eval.LoadModel;
+import dispatcher.dispatch.eval.LoadReading;
 import dispatcher.dispatch.eval.PlanEvaluation;
 import dispatcher.dispatch.eval.PlanScorer;
 import dispatcher.dispatch.eval.Request;
+import dispatcher.dispatch.eval.Riders;
 import static dispatcher.dispatch.eval.Status.BOARDED;
 import static dispatcher.dispatch.eval.Status.DELIVERED;
 import static dispatcher.dispatch.eval.Status.WAITING;
@@ -52,6 +58,22 @@ public class BrainCore {
     private final Map<String, Double> lastArrivals = new HashMap<>();
 
     private boolean useDirectionalSearch = false;
+
+    // The capacity rule every planner uses (default: the old 3-request rule)
+    private LoadModel loadModel = LoadModel.DEFAULT;
+    private int weightReplans = 0;   // re-searches because a weight reading broke the plan
+
+    // Overload handling (needs cars that report their load). See Capacity for the planner side.
+    private double ratedKg = 630.0;
+    private double fullFraction = 0.8;              // a reading at or above 80% of the rating: the car is FULL (bypass)
+    private double priorityWindowSeconds = 30.0;    // a matching request this soon after an overload is the refused party
+    private double priorityWeight = 2.0;            // its pickup wait counts this many times when choosing its car
+    private boolean attachSteppedOutWeight = false; // also give it the weight that stepped out (off by default)
+    private int priorityMatches = 0;
+
+    // An overload the brain heard about: where, when, where everyone inside was going, and how much stepped out
+    private record OverloadEvent(int floor, double time, Set<Integer> destinations, double steppedOutKg) { }
+    private final List<OverloadEvent> overloads = new ArrayList<>();
 
     // false (default): a request belongs to the car it was first given (indebting), as the live system does.
     // true: a request may still change cars until a car is handed the stop where it boards.
@@ -147,6 +169,46 @@ public class BrainCore {
         this.nonImmediate = nonImmediate;
     }
 
+    public void setLoadModel(LoadModel loadModel) {
+        this.loadModel = loadModel;
+    }
+
+    public int getWeightReplans() {
+        return weightReplans;
+    }
+
+    public int getPriorityMatches() {
+        return priorityMatches;
+    }
+
+    public void setAttachSteppedOutWeight(boolean attach) {
+        this.attachSteppedOutWeight = attach;
+    }
+
+    // The car's load rules right now (what every planner gets)
+    private Capacity capacity(Car car) {
+        LoadReading reading = car.getLoadReading();
+        boolean full = !Double.isNaN(reading.kg()) && !reading.riderIds().isEmpty()
+                && reading.kg() >= fullFraction * ratedKg;
+        return new Capacity(loadModel, reading, full, car.getOverloadFloors());
+    }
+
+    // A new request from an overload floor, soon after, going where someone inside was going: the refused party.
+    // Each overload matches at most once. Returns the request's priority (1 = normal).
+    private double matchOverload(Request r, double now) {
+        overloads.removeIf(o -> now - o.time() > priorityWindowSeconds);
+        for (var it = overloads.iterator(); it.hasNext(); ) {
+            OverloadEvent o = it.next();
+            if (o.floor() == r.getFromFloor() && o.destinations().contains(r.getToFloor())) {
+                it.remove();
+                priorityMatches++;
+                if (attachSteppedOutWeight) r.setKnownKg(o.steppedOutKg());   // all that stepped out: on the safe side
+                return priorityWeight;
+            }
+        }
+        return 1.0;
+    }
+
     // Helpers
 
     public Stop nextStop(String carId) {
@@ -184,22 +246,9 @@ public class BrainCore {
 
         car.setNextDecisionTime(arrival + Dwell.SECONDS);
 
+        // the last search for this car was cut short: try again while the doors are open
         if(reSearchEnabled && plan.isSearchIncomplete()) {
-            long t1 = System.nanoTime();
-            double reBudget = reSearchBudgetOverride != null ? reSearchBudgetOverride : Dwell.SECONDS;
-
-            
-            List<Stop> result = computeRoute(plan.getRequests(), car.getDestFloor(), arrival, reBudget, carId);
-            
-            double reMs = (System.nanoTime() - t1) / 1_000_000.0;
-            totalSearchMs += reMs;
-            maxSearchMs = Math.max(maxSearchMs, reMs);
-
-            if(result != null) {
-                plan.setRoute(new ArrayList<>(result));
-                // DirectionalSearch never aborts, only Search does
-                plan.setSearchIncomplete(!useDirectionalSearch && search.wasAborted());
-            }
+            replan(plan, arrival);
         }
 
         return car.getNextDecisionTime();
@@ -214,8 +263,9 @@ public class BrainCore {
             return submitNonImmediate(newRequest, clockTime, nextEventTime);
         }
 
+        double priority = matchOverload(newRequest, clockTime);
         long ta = System.nanoTime();
-        Assignment chosen = assign(newRequest, carPlans, clockTime);
+        Assignment chosen = assign(newRequest, carPlans, clockTime, priority);
         double assignMs = (System.nanoTime() - ta) / 1_000_000.0;
         totalAssignMs += assignMs;
         maxAssignMs = Math.max(maxAssignMs, assignMs);
@@ -230,12 +280,9 @@ public class BrainCore {
             ? budgetOverride
             : (pickedCar.isIdle() ? 1.0 : pickedCar.getNextDecisionTime() - clockTime);
 
-        long t0 = System.nanoTime();
-        List<Stop> result = computeRoute(pickedCarPlan.getRequests(), pickedCar.getDestFloor(), clockTime, budget, pickedCar.getId());
-        double elapsedMs = (System.nanoTime() - t0) / 1_000_000.0;
-
-        totalSearchMs += elapsedMs;
-        maxSearchMs = Math.max(maxSearchMs, elapsedMs);
+        Timed timed = timedRoute(pickedCarPlan, clockTime, budget);
+        List<Stop> result = timed.route();
+        double elapsedMs = timed.ms();
 
         double d = fixedSearchSeconds != null ? fixedSearchSeconds : elapsedMs / 1000.0;
 
@@ -379,6 +426,7 @@ public class BrainCore {
                 ? budgetOverride
                 : (car.isIdle() ? 1.0 : Math.max(0.05, car.getNextDecisionTime() - clockTime));
 
+        search.setCapacity(capacity(car));
         List<Stop> route = search.searchBestroute(requests, car.getDestFloor(), start, budget);
         if (route == null) return new Graded(null, Double.POSITIVE_INFINITY, search.wasAborted());   // impossible (or cut off)
         return new Graded(route, PlanScorer.deliveryTotal(search.getBestPlanEvaluation()), search.wasAborted());
@@ -395,15 +443,44 @@ public class BrainCore {
         return false;                         // carried past the last digit
     }
 
-    /**
-     * Common route computation method that selects between Search and DirectionalSearch.
-     */
-    private List<Stop> computeRoute(List<Request> requests, int startFloor, double currentTime, double budget, String carId) {
+    // ---------- planning one car's route ----------
+
+    private record Timed(List<Stop> route, double ms) { }
+
+    // The car's best route from where it will be (its destination floor), with Search or DirectionalSearch,
+    // under its load rules. The time it took is added to the search statistics. null: no plan came out.
+    private Timed timedRoute(CarPlan plan, double startTime, double budget) {
+        Car car = plan.getCar();
+        Capacity cap = capacity(car);
+        long t0 = System.nanoTime();
+        List<Stop> route;
         if (useDirectionalSearch) {
-            return directionalSearch.getSuboptimalStops(requests, startFloor, carId);
+            route = directionalSearch.getSuboptimalStops(plan.getRequests(), car.getDestFloor(), car.getId(), cap);
         } else {
-            return search.searchBestroute(requests, startFloor, currentTime, budget);
+            search.setCapacity(cap);
+            route = search.searchBestroute(plan.getRequests(), car.getDestFloor(), startTime, budget);
         }
+        double ms = (System.nanoTime() - t0) / 1_000_000.0;
+        totalSearchMs += ms;
+        maxSearchMs = Math.max(maxSearchMs, ms);
+        return new Timed(route, ms);
+    }
+
+    // Plans the car's route again (dwell-time budget). Keeps the old route if no plan came out.
+    private void replan(CarPlan plan, double startTime) {
+        double budget = reSearchBudgetOverride != null ? reSearchBudgetOverride : Dwell.SECONDS;
+        List<Stop> result = timedRoute(plan, startTime, budget).route();
+        if (result != null) {
+            plan.setRoute(new ArrayList<>(result));
+            // DirectionalSearch never aborts, only Search does
+            plan.setSearchIncomplete(!useDirectionalSearch && search.wasAborted());
+        }
+    }
+
+    // Does the car's remaining route still respect its load rules (latest reading, full, overload floors)?
+    private boolean routeFits(CarPlan plan) {
+        List<Request> inside = Riders.withStatus(plan.getRequests(), BOARDED);
+        return capacity(plan.getCar()).allowsRoute(inside, plan.getRoute());
     }
 
     private CarPlan pickCar(Map<String, CarPlan> carPlans) {
@@ -418,14 +495,14 @@ public class BrainCore {
         return best;
     }
 
-    private Assignment assign(Request req, Map<String, CarPlan> carPlans, double clock) {
+    private Assignment assign(Request req, Map<String, CarPlan> carPlans, double clock, double priority) {
         if (!useInsertionAssignment) {
             CarPlan p = pickCar(carPlans);
-            return new Assignment(p, insertInto(p, req, clock));
+            return new Assignment(p, insertInto(p, req, clock, priority));
         }
         Assignment best = null;
         for (CarPlan p : carPlans.values()) {
-            Insertion ins = insertInto(p, req, clock);
+            Insertion ins = insertInto(p, req, clock, priority);
             if (best == null || ins.getCost() < best.interim().getCost()) {
                 best = new Assignment(p, ins);
             }
@@ -433,9 +510,10 @@ public class BrainCore {
         return best;
     }
 
-    private Insertion insertInto(CarPlan p, Request req, double clock) {
+    private Insertion insertInto(CarPlan p, Request req, double clock, double priority) {
         Car c = p.getCar();
-        return assigner.best(p.getRoute(), req, c.getDestFloor(), Math.max(clock, c.getNextDecisionTime()));
+        return assigner.best(p.getRoute(), req, c.getDestFloor(), Math.max(clock, c.getNextDecisionTime()),
+                capacity(c), priority);
     }
 
     public Stop lastStop(String carId){
@@ -448,6 +526,31 @@ public class BrainCore {
     }
 
     public Integer nextDestination(String carId, double now) {
+        return nextDestination(carId, now, null, null);
+    }
+
+    public Integer nextDestination(String carId, double now, Double loadKg) {
+        return nextDestination(carId, now, loadKg, null);
+    }
+
+    /**
+     * loadKg: what the car's weight sensor reads as its doors close (null: the car doesn't report).
+     * peakKg: only if the car was overloaded at the stop it is leaving: the load before anyone stepped out.
+     * Both are matched with who the brain believes is inside right now (before the next stop's changes).
+     */
+    public Integer nextDestination(String carId, double now, Double loadKg, Double peakKg) {
+        if (loadKg != null) {
+            CarPlan plan = carPlans.get(carId);
+            recordReading(plan, now, loadKg, peakKg);
+
+            // The reading may break the plan (a heavy party got in, the car is full, an overload floor is next).
+            // Plan again BEFORE handing out the next stop, otherwise that stop would already be on its way.
+            if (!routeFits(plan)) {
+                weightReplans++;
+                replan(plan, now);
+            }
+        }
+
         Stop nextStop = nextStop(carId);
         if (nextStop == null) {
             return null;
@@ -458,6 +561,29 @@ public class BrainCore {
         lastStops.put(carId, nextStop);
         lastArrivals.put(carId, arrival);
         return nextStop.getFloor();
+    }
+
+    // The car's doors just closed with loadKg inside (and peakKg before anyone stepped out, if it was overloaded).
+    // Matched with who the brain believes is inside now. Updates the reading and the car's overload floors.
+    private void recordReading(CarPlan plan, double now, double loadKg, Double peakKg) {
+        Car car = plan.getCar();
+        Set<String> riders = new HashSet<>();
+        Set<Integer> destinations = new HashSet<>();
+        for (Request r : Riders.withStatus(plan.getRequests(), BOARDED)) {
+            riders.add(r.getRequestId());
+            destinations.add(r.getToFloor());
+        }
+        car.setLoadReading(new LoadReading(riders, loadKg));
+
+        // An overload here: remember the floor for this car (no pickups there while these riders are inside),
+        // and expect the refused party to press again soon (we don't know who got out: everyone's destination counts)
+        if (peakKg != null) {
+            int floor = car.getDestFloor();
+            car.getOverloadFloors().add(new Capacity.OverloadFloor(floor, riders));
+            overloads.add(new OverloadEvent(floor, now, destinations, peakKg - loadKg));
+        }
+        // forget overload floors once everyone who was inside then has got out
+        car.getOverloadFloors().removeIf(o -> Collections.disjoint(o.riderIds(), riders));
     }
 
     public boolean hasElevator(String carId) {

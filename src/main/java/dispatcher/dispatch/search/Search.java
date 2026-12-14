@@ -7,9 +7,11 @@ import java.util.Set;
 import java.util.function.BooleanSupplier;
 
 import dispatcher.dispatch.eval.Evaluator; // Used for running it's code to supply values while the search is running!
+import dispatcher.dispatch.eval.Capacity;
 import dispatcher.dispatch.eval.PlanEvaluation;
 import dispatcher.dispatch.eval.PlanScorer;
 import dispatcher.dispatch.eval.Request;
+import dispatcher.dispatch.eval.Riders;
 import dispatcher.dispatch.eval.Status;
 import dispatcher.dispatch.eval.Stop;
 
@@ -27,7 +29,8 @@ public class Search {
     private int startFloor;
     private double currentTime;
 
-    private final int K = 3; // To-be-replaced with actual car-weight checking
+    // The car's load rules (set by the brain before each search): capacity, bypass when full, overload floors
+    private Capacity capacity = Capacity.DEFAULT;
     
     public Search(int nFloors) {
         evaluator  = new Evaluator(nFloors);
@@ -48,15 +51,8 @@ public class Search {
                 : System.nanoTime() + (long) (budgetSeconds * 1e9);
 
 
-        List<Request> toPickup = new ArrayList<>();
-        List<Request> onboard = new ArrayList<>();
-        for (Request r : requests) {
-            if (r.getStatus() == Status.WAITING) {
-                toPickup.add(r);
-            } else if (r.getStatus() == Status.BOARDED) {
-                onboard.add(r);
-            }
-        }
+        List<Request> toPickup = Riders.withStatus(requests, Status.WAITING);
+        List<Request> onboard = Riders.withStatus(requests, Status.BOARDED);   // DELIVERED ones are left out
         search(new ArrayList<>(), toPickup, onboard);
 
         return bestRoute;
@@ -107,18 +103,18 @@ public class Search {
                 }
             }
 
-            // capacity after this stop (replaces the old "onboard.size() < K" check)
-            if (onboard.size() - alighting.size() + boarding.size() > K) continue;
+            List<Request> nextOnboard = new ArrayList<>(onboard);
+            nextOnboard.removeAll(alighting);
+            nextOnboard.addAll(boarding);
+
+            // everyone waiting here gets on, so they all have to fit (plus bypass and overload floors: see Capacity)
+            if (!capacity.allows(stopsSoFar.isEmpty(), f, boarding, alighting, nextOnboard)) continue;
 
             List<Stop> nextStops = new ArrayList<>(stopsSoFar);
             nextStops.add(new Stop(f, boarding, alighting));
 
             List<Request> nextToPickup = new ArrayList<>(toPickup);
             nextToPickup.removeAll(boarding);
-
-            List<Request> nextOnboard = new ArrayList<>(onboard);
-            nextOnboard.removeAll(alighting);
-            nextOnboard.addAll(boarding);
 
             search(nextStops, nextToPickup, nextOnboard);
         }
@@ -135,6 +131,11 @@ public class Search {
 
     public PlanEvaluation getBestPlanEvaluation() {
         return bestplPlanEvaluation;
+    }
+
+    // Used by every search from now on (default: requests(3), no reading, nothing else)
+    public void setCapacity(Capacity capacity) {
+        this.capacity = capacity;
     }
 
     public void setCancelCheck(BooleanSupplier cancelCheck) {

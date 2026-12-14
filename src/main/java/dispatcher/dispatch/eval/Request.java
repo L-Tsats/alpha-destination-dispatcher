@@ -9,6 +9,7 @@ public class Request {
     private final double arrivalTime;
     private Status status = WAITING;
     private String indebtedCar = null;
+    private double knownKg = Double.NaN;   // NaN: weight unknown (the usual case: keypads don't weigh people)
 
     public Request(String requestId, int fromFloor, int toFloor, double arrivalTime) {
         this.requestId = requestId;
@@ -48,6 +49,15 @@ public class Request {
 
     public double getArrivalTime() {
         return arrivalTime;
+    }
+
+    // A weight the brain learned for this party (e.g. what stepped out of an overloaded car), or NaN
+    public double getKnownKg() {
+        return knownKg;
+    }
+
+    public void setKnownKg(double knownKg) {
+        this.knownKg = knownKg;
     }
 
 }

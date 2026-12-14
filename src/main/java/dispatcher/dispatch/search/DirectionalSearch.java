@@ -6,7 +6,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import dispatcher.dispatch.eval.Capacity;
 import dispatcher.dispatch.eval.Request;
+import dispatcher.dispatch.eval.Riders;
 import dispatcher.dispatch.eval.Status;
 import dispatcher.dispatch.eval.Stop;
 
@@ -14,8 +16,6 @@ public class DirectionalSearch {
     
     // Store direction per elevator to persist between replanning operations
     private final Map<String, Integer> elevatorDirections = new HashMap<>();
-    private static final int CAPACITY = 8;
-    private static final int MAX_BOARD_PER_STOP = 3;
     /**
      * Calculates a directional route for the given requests.
      * This is a simpler alternative to exhaustive search that serves requests
@@ -34,21 +34,16 @@ public class DirectionalSearch {
      * @return List of stops in the order they should be visited
      */
     public List<Stop> getSuboptimalStops(List<Request> requests, int startFloor, String elevatorId) {
+        return getSuboptimalStops(requests, startFloor, elevatorId, Capacity.DEFAULT);
+    }
+
+    // capacity: the car's load rules, shared with Search (capacity, bypass when full, overload floors)
+    public List<Stop> getSuboptimalStops(List<Request> requests, int startFloor, String elevatorId, Capacity capacity) {
         List<Stop> route = new ArrayList<>();
 
-        // Create working copies to avoid modifying original request statuses
-        List<Request> toPickup = new ArrayList<>();
-        List<Request> onboard = new ArrayList<>();
-
-        // Split requests by status - ignore already DELIVERED
-        for (Request r : requests) {
-            if (r.getStatus() == Status.WAITING) {
-                toPickup.add(r);
-            } else if (r.getStatus() == Status.BOARDED) {
-                onboard.add(r);
-            }
-            // DELIVERED requests are ignored
-        }
+        // Working copies (the requests' statuses are not changed); DELIVERED requests are left out
+        List<Request> toPickup = Riders.withStatus(requests, Status.WAITING);
+        List<Request> onboard = Riders.withStatus(requests, Status.BOARDED);
 
         // If no work to do, return empty route
         if (toPickup.isEmpty() && onboard.isEmpty()) {
@@ -99,16 +94,23 @@ public class DirectionalSearch {
             ArrayList<Integer> floorsAbove = new ArrayList<>();
             ArrayList<Integer> floorsBelow = new ArrayList<>();
 
-            // FIX Problem B: Check if we can board anyone (capacity available)
-            int currentLoad = onboard.size();
-            boolean hasCapacity = currentLoad < CAPACITY;
-
-            // Collect pickup floors only if we have capacity
-            if (hasCapacity) {
+            // FIX Problem B: collect a pickup floor only if that party could board there
+            // (capacity, bypass when full, overload floors: see Capacity)
+            {
                 for (Request r : toPickup) {
                     int targetFloor = r.getFromFloor();
                     // FIX Problem A: Don't add floor we just visited (prevent consecutive duplicates)
                     if (lastVisitedFloor != null && targetFloor == lastVisitedFloor) {
+                        continue;
+                    }
+                    List<Request> gettingOff = new ArrayList<>();
+                    for (Request o : onboard) {
+                        if (o.getToFloor() == targetFloor) gettingOff.add(o);
+                    }
+                    List<Request> after = new ArrayList<>(onboard);
+                    after.removeAll(gettingOff);
+                    after.add(r);
+                    if (!capacity.allows(route.isEmpty(), targetFloor, List.of(r), gettingOff, after)) {
                         continue;
                     }
                     if (targetFloor >= currentFloor) {
@@ -183,14 +185,15 @@ public class DirectionalSearch {
             }
             onboard.removeAll(alighting);
 
-            // Second: passengers board (enter the elevator) - respect capacity
-            // Note: currentLoad updated after alighting
-            currentLoad = onboard.size();
-
+            // Second: passengers board (enter the elevator) - respect capacity (after the alighting above)
             for (Request r : toPickup) {
-                if (r.getFromFloor() == nextFloor
-                        && currentLoad + boarding.size() < CAPACITY
-                        && boarding.size() < MAX_BOARD_PER_STOP) {
+                if (r.getFromFloor() != nextFloor) continue;
+                List<Request> withR = new ArrayList<>(onboard);
+                withR.addAll(boarding);
+                withR.add(r);
+                List<Request> boardingWithR = new ArrayList<>(boarding);
+                boardingWithR.add(r);
+                if (capacity.allows(route.isEmpty(), nextFloor, boardingWithR, alighting, withR)) {
                     boarding.add(r);
                 }
             }

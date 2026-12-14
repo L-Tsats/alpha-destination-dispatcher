@@ -1,18 +1,20 @@
 package dispatcher.dispatch.assign;
 
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 
+import dispatcher.dispatch.eval.Capacity;
 import dispatcher.dispatch.eval.Evaluator;
+import dispatcher.dispatch.eval.PlanEvaluation;
 import dispatcher.dispatch.eval.PlanScorer;
 import dispatcher.dispatch.eval.Request;
+import dispatcher.dispatch.eval.Riders;
 import dispatcher.dispatch.eval.Stop;
 
 public class InsertionAssigner {
     private final Evaluator evaluator; // nFloors will be set in evaluateRoute
     private static final double OVER_CAPACITY_PENALTY = 1_000_000.0; // Large enough that any route that fits always wins over one that doesn't
+    private static final double FULL_CAR_PENALTY = 100_000.0;        // a car that isn't full always wins over a full one
 
 
     public InsertionAssigner(int nFloors) {
@@ -20,8 +22,17 @@ public class InsertionAssigner {
     }
 
     public Insertion best(List<Stop> route, Request req, int startFloor, double startTime) {
+        return best(route, req, startFloor, startTime, Capacity.DEFAULT, 1.0);
+    }
+
+    /**
+     * capacity: the car's load rules (see Capacity). A full car gets FULL_CAR_PENALTY, so new requests go to
+     * cars that aren't full whenever there is one, but a full car is never refused (if all are full, it still wins).
+     * priority: 1 = normal. Above 1 (a party that was just refused by an overloaded car), the request's own
+     * pickup wait counts `priority` times, so it goes to the car that can pick it up soonest.
+     */
+    public Insertion best(List<Stop> route, Request req, int startFloor, double startTime, Capacity capacity, double priority) {
         int m = route.size();
-        int startLoad = onboardLoad(route);
         double oldTotal = PlanScorer.deliveryTotal(evaluator.evaluate(route, startFloor, startTime));
 
         Stop pickup = new Stop(req.getFromFloor(), new ArrayList<>(List.of(req)), new ArrayList<>());
@@ -40,8 +51,14 @@ public class InsertionAssigner {
                 }
                 candidate = mustBoard(candidate);
 
-                double cost = PlanScorer.deliveryTotal(evaluator.evaluate(candidate, startFloor, startTime)) - oldTotal;
-                if (!fits(candidate, startLoad)) cost += OVER_CAPACITY_PENALTY;
+                PlanEvaluation eval = evaluator.evaluate(candidate, startFloor, startTime);
+                double cost = PlanScorer.deliveryTotal(eval) - oldTotal;
+                if (!capacity.allowsRoute(Riders.insideBefore(candidate), candidate)) cost += OVER_CAPACITY_PENALTY;
+                if (capacity.full()) cost += FULL_CAR_PENALTY;
+                if (priority > 1.0) {
+                    Double wait = eval.getPickupWaits().get(req.getRequestId());
+                    if (wait != null) cost += (priority - 1.0) * wait;
+                }
 
                 if (cost < bestCost) {          // strict <, so ties keep the earliest position
                     bestCost = cost;
@@ -50,29 +67,6 @@ public class InsertionAssigner {
             }
         }
         return new Insertion(bestRoute, bestCost);
-    }
-
-    // requests that are dropped off in the route but never picked up in it are already in the car
-    private int onboardLoad(List<Stop> route) {
-        Set<String> boarding = new HashSet<>();
-        Set<String> alighting = new HashSet<>();
-        for (Stop s : route) {
-            for (Request r : s.getBoarding()) boarding.add(r.getRequestId());
-            for (Request r : s.getAlighting()) alighting.add(r.getRequestId());
-        }
-        alighting.removeAll(boarding);
-        return alighting.size();
-    }
-
-    // capacity never exceeded anywhere along the candidate
-    private boolean fits(List<Stop> stops, int startLoad) {
-        int load = startLoad;
-        for (Stop s : stops) {
-            load -= s.getAlighting().size();
-            load += s.getBoarding().size();
-            if (load > 3) return false;
-        }
-        return true;
     }
 
     // Rebuilds a route the way it really plays out: at each stop's floor, everyone waiting there

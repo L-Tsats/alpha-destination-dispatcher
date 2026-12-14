@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Scanner;
+import java.util.TreeSet;
 
 import dispatcher.api.BrainServer;
 import dispatcher.building.Building;
@@ -23,14 +24,17 @@ import dispatcher.sim.traffic.Passenger;
 import dispatcher.timing.RunClock;
 
 public class Main {
-    // Takes in args [scenario file .json  OR  building: SMALL | MEDIUM | TOWER] [dispatcher: MCTS | LOOK]
+    // Takes in args [scenario file .json  OR  building: SMALL | MEDIUM | TOWER] [dispatcher: MCTS | LOOK] [fast]
     //   java -jar app.jar scenarios\demo-tower.json LOOK   -> the file sets building, length and passengers
     //   java -jar app.jar TOWER                             -> the built-in demo list for that building
+    //   ... fast   -> no typing (p / c commands off), and the run ends as soon as the last passenger has arrived
+    //                 instead of staying open for the scenario's full length
     public static void main(String[] args) throws Exception {
         RunClock.start();   // every log line's "[ x.xx s]" counts from here
         String url = "http://localhost:8080";   // the first sector's brain; sector s listens on 8080 + s
         String first = args.length >= 1 ? args[0] : "SMALL";
         String mode = args.length >= 2 && args[1].equalsIgnoreCase("LOOK") ? "LOOK" : "MCTS";
+        boolean fast = args.length >= 3 && args[2].equalsIgnoreCase("fast");
 
         Building building;
         List<Passenger> passengers;
@@ -89,15 +93,21 @@ public class Main {
         // --- passengers press their keypads in real time  ---
         long start = System.nanoTime();
         KeypadFeeder feeder = new KeypadFeeder(floors, url, passengers, doorBoard);
-        startConsole(feeder, cars, floors, lengthMinutes, console);
+        if (fast) {
+            console.println("Fast run: no typing; it ends when the last passenger has arrived. The log is run-log.txt.");
+        } else {
+            startConsole(feeder, cars, floors, lengthMinutes, console);
+        }
         feeder.run();   // returns once every scenario passenger has arrived (transfers included)
 
-        // --- wait until the scenario's time frame is over: no new requests after this ---
-        long elapsedMs = (System.nanoTime() - start) / 1_000_000;
-        long leftMs = lengthMinutes * 60_000L - elapsedMs;
-        if (leftMs > 0) Thread.sleep(leftMs);
-        manualOpen = false;
-        console.println("Scenario time is over: no more passengers. Waiting for the elevators to finish...");
+        // --- typing on: stay open until the scenario's time frame is over, so there is time to play ---
+        if (!fast) {
+            long elapsedMs = (System.nanoTime() - start) / 1_000_000;
+            long leftMs = lengthMinutes * 60_000L - elapsedMs;
+            if (leftMs > 0) Thread.sleep(leftMs);
+            manualOpen = false;
+            console.println("Scenario time is over: no more passengers. Waiting for the elevators to finish...");
+        }
 
         // --- then wait until every elevator has finished (safety limit: 5 more minutes) ---
         long giveUp = System.currentTimeMillis() + 5 * 60_000;
@@ -226,7 +236,7 @@ public class Main {
         }
         String id = p[1].toUpperCase(Locale.ROOT);
         if (!cars.containsKey(id)) {
-            console.println("No car " + id + ". Cars here: " + new java.util.TreeSet<>(cars.keySet()));
+            console.println("No car " + id + ". Cars here: " + new TreeSet<>(cars.keySet()));
             return;
         }
         watchedCar = id;   // the panel thread prints it straight away, then on every new stop

@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.PriorityQueue;
 import java.util.Random;
@@ -11,6 +12,7 @@ import java.util.Set;
 
 import dispatcher.building.Building;
 import dispatcher.dispatch.brain.BrainCore;
+import dispatcher.dispatch.eval.LoadModel;
 import dispatcher.dispatch.eval.PlanEvaluation;
 import dispatcher.dispatch.eval.Request;
 import dispatcher.dispatch.eval.Stop;
@@ -39,6 +41,8 @@ public class Runner {
     private Double reSearchBudgetOverride = null;
     private boolean useInsertionAssignment = true;
     private boolean nonImmediate = false;   // true: requests may change cars until their pickup is handed out
+    private LoadModel loadModel = LoadModel.DEFAULT;   // the brain's capacity rule
+    private boolean reportLoad = true;      // cars tell the brain their true load each time their doors close
 
     // Reality settings (placeholders)
     private double ratingKg = 630.0;           // unverified rating
@@ -53,6 +57,17 @@ public class Runner {
     private int overweightChecks = 0;          // stops where the load was over the rating before anyone stepped out
     private int stepOuts = 0;                  // parties that stepped out
     private double maxLoadKg = 0.0;            // highest load at departure
+
+    // Livelock guard: the same refusals over and over while nobody arrives anywhere
+    private static final int LIVELOCK_STEP_OUTS = 25;
+    private int stepOutsSinceDelivery = 0;
+
+    // Thrown instead of looping forever (e.g. a weight-blind brain sending a car back to the same refusal)
+    public static class LivelockException extends RuntimeException {
+        public LivelockException(String message) { super(message); }
+    }
+
+    private boolean attachSteppedOutWeight = false;   // forwarded to the brains
 
     public Runner(int nFloors) {
         this(nFloors, 1);
@@ -87,6 +102,8 @@ public class Runner {
             b.setReSearchEnabled(reSearchEnabled);
             b.setUseInsertionAssignment(useInsertionAssignment);
             b.setNonImmediate(nonImmediate);
+            b.setLoadModel(loadModel);
+            b.setAttachSteppedOutWeight(attachSteppedOutWeight);
             brains.add(b);
             for (int i = 0; i < cars; i++) {
                 sectorOfCar.put((char) ('A' + i) + suffix, s);
@@ -125,6 +142,8 @@ public class Runner {
         Map<String, Passenger> passengerById = new HashMap<>();   // request id -> the party behind it
         Map<String, Set<String>> inside = new HashMap<>();        // elevator -> request ids truly inside
         Map<String, Double> loadKg = new HashMap<>();             // elevator -> true load
+        Map<String, Double> peakKg = new HashMap<>();             // elevator -> overload peak at its last stop (if any)
+        stepOutsSinceDelivery = 0;
         Map<String, Integer> hopOf = new HashMap<>();             // request id -> floor that ride ends on
         Map<Passenger, Integer> standingOn = new HashMap<>();     // party -> transfer floor it is waiting on
         Map<Passenger, Double> legStart = new HashMap<>();        // party -> when it reached its current keypad
@@ -176,7 +195,11 @@ public class Runner {
                     String carId = nextEvent.getCarId();
                     int sector = sectorOfCar.get(carId);
                     BrainCore b = brains.get(sector);
-                    if (b.nextDestination(carId, clock) == null) {
+                    // doors just closed: the weight sensor's reading, and the overload peak if there was one at this stop
+                    Double sensorKg = reportLoad ? loadKg.getOrDefault(carId, 0.0) : null;
+                    Double overloadPeak = peakKg.remove(carId);
+                    if (!reportLoad) overloadPeak = null;
+                    if (b.nextDestination(carId, clock, sensorKg, overloadPeak) == null) {
                         break; // No more stops, the elevator is now idle
                     }
 
@@ -196,6 +219,7 @@ public class Runner {
                             int hop = hopOf.get(id);
                             double since = legStart.getOrDefault(p, p.getTime() * 60);
                             rideJourneys.put(rideId.get(p), arrival - since);   // this ride is done
+                            stepOutsSinceDelivery = 0;                          // progress
                             if (hop != p.getToFloor()) {
                                 rideId.remove(p);                               // the next press is a new ride
                                 standingOn.put(p, hop);
@@ -216,7 +240,10 @@ public class Runner {
                     // 3. Overweight: one weight check per pass. If over, ONE newcomer from this floor steps out
                     //    (parties already inside were accepted earlier), wait recheckSeconds, check again.
                     //    Never empty the elevator, or a single heavy party could never ride.
-                    if (load > ratingKg) overweightChecks++;
+                    if (load > ratingKg) {
+                        overweightChecks++;
+                        peakKg.put(carId, load);   // the overload alarm: reported with the next reading
+                    }
                     int outHere = 0;
                     while (load > ratingKg && !boarded.isEmpty() && in.size() > 1) {
                         int pick = randomStepOut ? stepOutRandom.nextInt(boarded.size()) : boarded.size() - 1;
@@ -237,6 +264,11 @@ public class Runner {
                         }
                     }
                     stepOuts += outHere;
+                    stepOutsSinceDelivery += outHere;
+                    if (stepOutsSinceDelivery > LIVELOCK_STEP_OUTS) {
+                        throw new LivelockException(stepOutsSinceDelivery + " step-outs in a row without anyone arriving (at "
+                                + String.format(Locale.ROOT, "%.0f", clock) + " s)");
+                    }
 
                     // 5. True waits for those who really got in, per ride
                     //    (a ride's wait counts from when the party reached its keypad, step-outs included).
@@ -313,6 +345,30 @@ public class Runner {
 
     public int getStepOuts() {
         return stepOuts;
+    }
+
+    // re-searches because a weight reading broke a car's plan (weight rule only)
+    public int getWeightReplans() {
+        return brains.stream().mapToInt(BrainCore::getWeightReplans).sum();
+    }
+
+    public void setLoadModel(LoadModel loadModel) {
+        this.loadModel = loadModel;
+    }
+
+    // false: cars never report their weight or overloads (the brain only has its estimate)
+    public void setReportLoad(boolean reportLoad) {
+        this.reportLoad = reportLoad;
+    }
+
+    // true: a re-request matched to an overload also gets the weight that stepped out (see BrainCore)
+    public void setAttachSteppedOutWeight(boolean attach) {
+        this.attachSteppedOutWeight = attach;
+    }
+
+    // requests recognised as a refused party pressing again (given priority)
+    public int getPriorityMatches() {
+        return brains.stream().mapToInt(BrainCore::getPriorityMatches).sum();
     }
 
     public double getMaxLoadKg() {

@@ -13,10 +13,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.FutureTask;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 
 import dispatcher.building.Building;
 import dispatcher.dispatch.eval.PlanEvaluation;
@@ -106,23 +102,10 @@ public class CompareModes {
         runner.setBudgetOverride(NO_CAP);
         runner.setFixedSearchSeconds(FIXED_SEARCH_SECONDS);
 
-        FutureTask<PlanEvaluation> task = new FutureTask<>(() -> runner.run(ps, false));
-        Thread t = new Thread(task, "experiment-run");
-        t.setDaemon(true);                 // an abandoned run can never keep the program alive
-        long t0 = System.nanoTime();
-        t.start();
-        try {
-            PlanEvaluation e = task.get(limitSeconds, TimeUnit.SECONDS);
-            double real = (System.nanoTime() - t0) / 1e9;
-            return new Result("ok", e, real, runner.getTotalSearchMs(), runner.getMaxSearchMs(), runner.getMaxPending());
-        } catch (TimeoutException tooSlow) {
-            task.cancel(true);             // interrupts the thread: its searches stop at once
-            t.join(30_000);                // give it a moment to wind down
-            return new Result("timeout", null, limitSeconds, 0, 0, 0);
-        } catch (ExecutionException crashed) {
-            System.err.println("run failed: " + crashed.getCause());
-            return new Result("error", null, (System.nanoTime() - t0) / 1e9, 0, 0, 0);
-        }
+        TimedRun.Outcome<PlanEvaluation> o = TimedRun.run(() -> runner.run(ps, false), limitSeconds);
+        if (o.value() == null) return new Result(o.status(), null, o.realSeconds(), 0, 0, 0);
+        return new Result("ok", o.value(), o.realSeconds(),
+                runner.getTotalSearchMs(), runner.getMaxSearchMs(), runner.getMaxPending());
     }
 
     private static String row(int seed, Building b, double lambda, int minutes, String mode, int passengers, Result r) {

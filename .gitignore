@@ -24,3 +24,4 @@ run-log.txt
 events*.jsonl
 trips.csv
 compare-modes.csv
+compare-rules.csv 
