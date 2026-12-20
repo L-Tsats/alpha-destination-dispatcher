@@ -9,6 +9,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Scanner;
 
 import dispatcher.api.BrainServer;
 import dispatcher.building.Building;
@@ -50,6 +51,7 @@ public class Main {
         int floors = building.floors();
         int elevators = building.cars();
 
+        PrintStream console = System.out;   // kept for the manual-passenger prompt (everything else goes to the log)
         System.setOut(new PrintStream(new FileOutputStream("run-log.txt"), true)); // System.out in our log file, not the console
 
         // elevators post their door openings here; transferring passengers watch it
@@ -58,6 +60,7 @@ public class Main {
         // --- one brain per sector (SMALL and MEDIUM have one sector, TOWER has five) ---
         int sectors = building.sectorCount();
         List<BrainServer> servers = new ArrayList<>();
+        Map<String, ElevatorController> cars = new HashMap<>();   // by id, for looking at a car's inside panel
         for (int s = 0; s < sectors; s++) {
             int port = 8080 + s;
             int sectorFloors = building.sectorFloors(s);
@@ -75,7 +78,9 @@ public class Main {
             // --- fire up this sector's elevators ---
             for (int i = 0; i < building.carsPerSector(); i++) {
                 String id = (char) ('A' + i) + suffix;
-                Thread t = new Thread(new ElevatorController(id, sectorFloors, Building.sectorUrl(url, s), s, doorBoard), "elevator-" + id);
+                ElevatorController car = new ElevatorController(id, sectorFloors, Building.sectorUrl(url, s), s, doorBoard);
+                cars.put(id, car);
+                Thread t = new Thread(car, "elevator-" + id);
                 t.setDaemon(true);   // daemon: these threads don't keep the program alive at the end
                 t.start();
             }
@@ -84,12 +89,15 @@ public class Main {
         // --- passengers press their keypads in real time  ---
         long start = System.nanoTime();
         KeypadFeeder feeder = new KeypadFeeder(floors, url, passengers, doorBoard);
-        feeder.run();   // returns once every passenger has pressed their last keypad (transfers included)
+        startConsole(feeder, cars, floors, lengthMinutes, console);
+        feeder.run();   // returns once every scenario passenger has arrived (transfers included)
 
         // --- wait until the scenario's time frame is over: no new requests after this ---
         long elapsedMs = (System.nanoTime() - start) / 1_000_000;
         long leftMs = lengthMinutes * 60_000L - elapsedMs;
         if (leftMs > 0) Thread.sleep(leftMs);
+        manualOpen = false;
+        console.println("Scenario time is over: no more passengers. Waiting for the elevators to finish...");
 
         // --- then wait until every elevator has finished (safety limit: 5 more minutes) ---
         long giveUp = System.currentTimeMillis() + 5 * 60_000;
@@ -131,8 +139,97 @@ public class Main {
         System.out.printf(Locale.ROOT, "Wait:     mean %.1f s   max %.1f s%n", PlanScorer.pickupMean(r), PlanScorer.maxPickupWait(r));
         System.out.printf(Locale.ROOT, "Journey:  mean %.1f s   max %.1f s%n", PlanScorer.deliveryMean(r), PlanScorer.maxDeliveryWait(r));
 
+        // ===== whole trips, as the passengers lived them (transfers included): one row per passenger =====
+        feeder.writeTrips(Path.of("trips.csv"));
+
         for (BrainServer server : servers) server.stop();
+        console.println("Done. The results are at the end of run-log.txt; every passenger's whole trip is in trips.csv.");
         System.exit(0);   // ends the program, including the daemon elevator threads
+    }
+
+    private static volatile boolean manualOpen = true;   // false once the scenario's time frame is over
+
+    private static volatile String watchedCar = null;      // the car whose inside panel is shown (null = none)
+
+    // The keyboard while the scenario runs. Only these answers go to the console; everything else is in run-log.txt.
+    //   p FROM TO   send a passenger in (their trip is in the log under their label, M1, M2, ...)
+    //   c A1        step into car A1: show its inside panel, and again every time it gets a new stop
+    //   c           step out (stop showing)
+    private static void startConsole(KeypadFeeder feeder, Map<String, ElevatorController> cars, int floors,
+                                     int lengthMinutes, PrintStream console) {
+        console.println("Running for " + lengthMinutes + " min. The log is run-log.txt. Commands:");
+        console.println("  p FROM TO   add a passenger (floors 1-" + floors + "), e.g. p 5 " + Math.min(floors, 30));
+        console.println("  c CAR       watch a car's inside panel, e.g. c A1   (c alone stops)");
+
+        Thread reader = new Thread(() -> {
+            Scanner in = new Scanner(System.in);
+            while (in.hasNextLine()) {
+                String[] p = in.nextLine().trim().split("\\s+");
+                if (p.length == 1 && p[0].isEmpty()) continue;
+                switch (p[0].toLowerCase(Locale.ROOT)) {
+                    case "p" -> addPassenger(feeder, p, console);
+                    case "c" -> watchCar(cars, p, console);
+                    default -> console.println("Commands: p FROM TO  |  c CAR  |  c");
+                }
+            }
+        }, "console-commands");
+        reader.setDaemon(true);   // never keeps the program alive at the end
+        reader.start();
+
+        // Looks at the watched car's panel 10 times a second and prints it when it changes, like glancing up at it
+        Thread panel = new Thread(() -> {
+            String shownCar = null;
+            int shownFloor = -1;
+            while (true) {
+                String car = watchedCar;
+                if (car != null) {
+                    int floor = cars.get(car).getScreen();
+                    if (!car.equals(shownCar) || floor != shownFloor) {
+                        console.println("[" + car + " panel] " + floor);
+                        shownFloor = floor;
+                    }
+                }
+                shownCar = car;
+                try { Thread.sleep(100); } catch (InterruptedException e) { return; }
+            }
+        }, "car-panel");
+        panel.setDaemon(true);
+        panel.start();
+    }
+
+    private static void addPassenger(KeypadFeeder feeder, String[] p, PrintStream console) {
+        if (!manualOpen) {
+            console.println("Scenario time is over: no more passengers.");
+            return;
+        }
+        if (p.length != 3) {
+            console.println("Type: p FROM TO   e.g. p 5 12");
+            return;
+        }
+        try {
+            int from = Integer.parseInt(p[1]);
+            int to = Integer.parseInt(p[2]);
+            String label = feeder.rideNow(from, to);
+            console.println(label + " sent: " + from + " -> " + to + "   (search run-log.txt for \"" + label + " \")");
+        } catch (NumberFormatException e) {
+            console.println("Floors must be whole numbers, e.g. p 5 12");
+        } catch (IllegalArgumentException e) {
+            console.println("Not sent: " + e.getMessage());
+        }
+    }
+
+    private static void watchCar(Map<String, ElevatorController> cars, String[] p, PrintStream console) {
+        if (p.length == 1) {
+            if (watchedCar != null) console.println("Stepped out of " + watchedCar + ".");
+            watchedCar = null;
+            return;
+        }
+        String id = p[1].toUpperCase(Locale.ROOT);
+        if (!cars.containsKey(id)) {
+            console.println("No car " + id + ". Cars here: " + new java.util.TreeSet<>(cars.keySet()));
+            return;
+        }
+        watchedCar = id;   // the panel thread prints it straight away, then on every new stop
     }
 
     // True when every sector's elevators are all idle (for finishing the run))

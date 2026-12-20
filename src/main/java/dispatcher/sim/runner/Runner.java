@@ -38,6 +38,7 @@ public class Runner {
     private boolean reSearchEnabled = true;
     private Double reSearchBudgetOverride = null;
     private boolean useInsertionAssignment = true;
+    private boolean nonImmediate = false;   // true: requests may change cars until their pickup is handed out
 
     // Reality settings (placeholders)
     private double ratingKg = 630.0;           // unverified rating
@@ -85,6 +86,7 @@ public class Runner {
             b.setReSearchBudgetOverride(reSearchBudgetOverride);
             b.setReSearchEnabled(reSearchEnabled);
             b.setUseInsertionAssignment(useInsertionAssignment);
+            b.setNonImmediate(nonImmediate);
             brains.add(b);
             for (int i = 0; i < cars; i++) {
                 sectorOfCar.put((char) ('A' + i) + suffix, s);
@@ -165,8 +167,9 @@ public class Runner {
                     hopOf.put(id, hop);
                     rideId.putIfAbsent(p, id);       // a re-request keeps the ride's first id; a transfer starts a new ride
 
-                    if (ack.wakeAt() != null) {
-                        eventLine.add(new Event(ack.wakeAt(), null, EventType.ELEVATOR_REQUEST, ack.elevatorId()));
+                    // every idle car that got work wakes (immediate mode: at most the picked car)
+                    for (var wake : ack.wakes().entrySet()) {
+                        eventLine.add(new Event(wake.getValue(), null, EventType.ELEVATOR_REQUEST, wake.getKey()));
                     }
                 }
                 case ELEVATOR_REQUEST -> {
@@ -328,6 +331,10 @@ public class Runner {
         this.reSearchEnabled = enabled;
     }
 
+    public void setNonImmediate(boolean on) {
+        this.nonImmediate = on;
+    }
+
     void setInsertionAssignment(boolean on) {
         this.useInsertionAssignment = on;
     }
@@ -341,8 +348,8 @@ public class Runner {
         this.stepOutSeed = seed;
     }
 
-    // for tests only: forces every search to use this budget
-    void setBudgetOverride(Double budget) {
+    // forces every search to use this budget (huge = never cut off: accuracy-only runs)
+    public void setBudgetOverride(Double budget) {
         this.budgetOverride = budget;
     }
 }
