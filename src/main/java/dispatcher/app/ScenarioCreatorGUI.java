@@ -4,6 +4,10 @@ import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.FlowLayout;
 import java.awt.GridLayout;
+import java.awt.event.FocusAdapter;
+import java.awt.event.FocusEvent;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
 
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
@@ -39,7 +43,7 @@ public class ScenarioCreatorGUI extends JFrame{
 
     public ScenarioCreatorGUI() {
         this.setTitle("Scenario creator");
-        this.setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
+        this.setDefaultCloseOperation(JFrame.DO_NOTHING_ON_CLOSE);
         this.setSize(1000, 600);
         this.setLayout(new BorderLayout(10,10));
 
@@ -92,6 +96,27 @@ public class ScenarioCreatorGUI extends JFrame{
         clearbtn.addActionListener(e -> controller.handleClear());
         lengthfield.addActionListener(e -> controller.handleLengthChange());
 
+        lengthfield.addFocusListener(new FocusAdapter() {
+            @Override
+            public void focusLost(FocusEvent e) {
+                controller.handleLengthChange();
+            }
+        });
+
+        //links the up-left buttons to their methods 
+        ScenarioFileController fileController = new ScenarioFileController(
+            this, graphPanel, controller, buildingbox, trafficbox, lengthfield, seedfield
+        );
+        createbtn.addActionListener(e -> fileController.handleCreate());
+        savebtn.addActionListener(e -> fileController.handleSave());
+        openbtn.addActionListener(e -> fileController.handleOpen());
+
+        this.addWindowListener(new WindowAdapter() {
+            @Override
+            public void windowClosing(WindowEvent e) {
+                fileController.handleExit();
+            }
+        });
 
         this.setVisible(true);
     }

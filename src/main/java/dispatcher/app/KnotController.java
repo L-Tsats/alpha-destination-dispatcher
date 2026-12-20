@@ -1,5 +1,4 @@
 package dispatcher.app;
-import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import javax.swing.JFrame;
@@ -35,6 +34,7 @@ public class KnotController {
     public void handleLengthChange() {
         try {
             int newlength = Integer.parseInt(lengthField.getText().trim());
+            if (newlength == graphPanel.getLengthMinutes()) { return; }
             if (newlength <= 0) {
                 JOptionPane.showMessageDialog(parent, "Length must be greater than 0.");
                 lengthField.setText(String.valueOf(graphPanel.getLengthMinutes()));
@@ -44,12 +44,13 @@ public class KnotController {
             for (Knot k: graphPanel.getKnots()) {
                 if (k.getStartMinute() >= newlength) {
                     JOptionPane.showMessageDialog(parent,
-                        "Cannot set length to " + newlength + " because a knot exists at t = " + k.getStartMinute());
-                        lengthField.setText(String.valueOf(graphPanel.getLengthMinutes()));
-                        return;
+                    "Cannot set length to " + newlength + " because a knot exists at t = " + k.getStartMinute());
+                    lengthField.setText(String.valueOf(graphPanel.getLengthMinutes()));
+                    return;
                 }
             }
             graphPanel.setLengthMinutes(newlength);
+            graphPanel.setDirty(true);
         } catch (NumberFormatException e){
             JOptionPane.showMessageDialog(parent, "Please enter a valid whole number for Length.");
             lengthField.setText(String.valueOf(graphPanel.getLengthMinutes()));
@@ -61,8 +62,8 @@ public class KnotController {
             double lambda = Double.parseDouble(lambdaField.getText().trim());
             double t = Double.parseDouble(tField.getText().trim());
             //check if lambda is negative
-            if (lambda < 0) {
-                JOptionPane.showMessageDialog(parent, "λ cannot be negative");
+            if (lambda <= 0) {
+                JOptionPane.showMessageDialog(parent, "λ must be greater than 0");
                 return ;
             }
             //check if t is neagtive or bigger than the length
@@ -79,6 +80,7 @@ public class KnotController {
             }
             knots.add(new Knot(t, lambda));
             knots.sort(Comparator.comparingDouble(Knot::getStartMinute));
+            graphPanel.setDirty(true);
             handleClear();
         } catch (NumberFormatException e) {
             JOptionPane.showMessageDialog(parent, "enter valid numbers for t and λ");
@@ -99,6 +101,7 @@ public class KnotController {
         }
         
         knots.remove(idx);
+        graphPanel.setDirty(true);
         handleClear();
     }
 
@@ -112,8 +115,8 @@ public class KnotController {
             double lambda = Double.parseDouble(lambdaField.getText().trim());
             double t = Double.parseDouble(tField.getText().trim());
 
-            if (lambda < 0) {
-                JOptionPane.showMessageDialog(parent, "λ cannot be negative");
+            if (lambda <= 0) {
+                JOptionPane.showMessageDialog(parent, "λ must be greater than 0");
                 return ;
             }
             
@@ -137,6 +140,7 @@ public class KnotController {
             }
             knots.set(idx, new Knot(t, lambda));
             knots.sort(Comparator.comparingDouble(Knot::getStartMinute));
+            graphPanel.setDirty(true);
             handleClear();
         } catch (NumberFormatException e) {
             JOptionPane.showMessageDialog(parent, "Please enter valid numbers for λ and t.");

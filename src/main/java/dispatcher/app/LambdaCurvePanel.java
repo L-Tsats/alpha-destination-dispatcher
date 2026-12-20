@@ -5,10 +5,8 @@ import java.awt.Color;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
-import java.awt.Stroke;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
-import java.awt.event.MouseListener;
 import java.awt.event.MouseMotionAdapter;
 import java.util.ArrayList;
 import java.util.List;
@@ -29,6 +27,7 @@ public class LambdaCurvePanel extends JPanel{
     private int selectedIndex = -1;
     private final JTextField lambdaField;   
     private final JTextField tField;
+    private boolean dirty = false;
 
     public LambdaCurvePanel(JTextField lambdaField,JTextField tField){
         this.lambdaField = lambdaField;
@@ -36,15 +35,15 @@ public class LambdaCurvePanel extends JPanel{
 
         this.setBackground(Color.white);
         this.setBorder(BorderFactory.createLineBorder(Color.lightGray));
+        this.setFocusable(true);
         ToolTipManager.sharedInstance();
         ToolTipManager.sharedInstance().setInitialDelay(100);
         knots.add(new Knot(0, 2));
-        knots.add(new Knot(2, 8));
-        knots.add(new Knot(4, 5));
 
         this.addMouseListener(new MouseAdapter() {
             @Override
             public void mouseClicked(MouseEvent e) {
+                requestFocusInWindow();
                 selectedIndex = findKnotAt(e.getX(), e.getY());
                 if (selectedIndex != -1) {
                     Knot k = knots.get(selectedIndex);
@@ -162,4 +161,6 @@ public class LambdaCurvePanel extends JPanel{
         this.lengthMinutes = lengthMinutes;
         repaint();
     }
+    public boolean isDirty() { return dirty; }
+    public void setDirty(boolean dirty) { this.dirty = dirty; }
 }
