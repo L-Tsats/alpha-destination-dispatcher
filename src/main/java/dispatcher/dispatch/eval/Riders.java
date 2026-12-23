@@ -22,7 +22,7 @@ public final class Riders {
         return out;
     }
 
-    // Who is inside before a route starts: dropped off somewhere in it, but never picked up in it
+    // Who is inside before a route starts: Of all alighting, keep ones who don't board somewhere
     public static List<Request> insideBefore(List<Stop> route) {
         Set<Request> boardingSomewhere = new HashSet<>();
         for (Stop s : route) boardingSomewhere.addAll(s.getBoarding());

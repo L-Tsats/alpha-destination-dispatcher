@@ -25,3 +25,6 @@ events*.jsonl
 trips.csv
 compare-modes.csv
 compare-rules.csv 
+trial*.csv 
+compare-lobby.csv 
+compare-*.csv 

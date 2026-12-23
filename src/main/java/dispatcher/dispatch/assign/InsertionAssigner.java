@@ -49,7 +49,8 @@ public class InsertionAssigner {
                     if (k == j) candidate.add(dropoff);
                     if (k < m) candidate.add(route.get(k));
                 }
-                candidate = mustBoard(candidate);
+                candidate = mustBoard(candidate, capacity);
+                if (candidate == null) continue;   // someone would never board (lobby line) or never get off
 
                 PlanEvaluation eval = evaluator.evaluate(candidate, startFloor, startTime);
                 double cost = PlanScorer.deliveryTotal(eval) - oldTotal;
@@ -69,9 +70,10 @@ public class InsertionAssigner {
         return new Insertion(bestRoute, bestCost);
     }
 
-    // Rebuilds a route the way it really plays out: at each stop's floor, everyone waiting there
-    // boards and everyone riding there gets off. Stops left with nobody are dropped.
-    private List<Stop> mustBoard(List<Stop> stops) {
+    // Rebuilds a route the way it really plays out: at each stop's floor everyone riding there gets off, then
+    // everyone waiting there boards (on a lobby floor: the front of the line that fits, see Capacity.boardersAt).
+    // Stops left with nobody are dropped. null: someone never boards or never gets off in this order.
+    private List<Stop> mustBoard(List<Stop> stops, Capacity capacity) {
         List<Request> waiting = new ArrayList<>();   // will board somewhere in this route
         List<Request> onboard = new ArrayList<>();   // already in the car before the route starts
         for (Stop s : stops) waiting.addAll(s.getBoarding());
@@ -90,9 +92,13 @@ public class InsertionAssigner {
             for (Request r : onboard) {
                 if (r.getToFloor() == f) alighting.add(r);
             }
+            List<Request> afterAlighting = new ArrayList<>(onboard);
+            afterAlighting.removeAll(alighting);
+            List<Request> waitingHere = new ArrayList<>();
             for (Request r : waiting) {
-                if (r.getFromFloor() == f) boarding.add(r);
+                if (r.getFromFloor() == f) waitingHere.add(r);
             }
+            boarding.addAll(capacity.boardersAt(f, waitingHere, afterAlighting));
 
             if (boarding.isEmpty() && alighting.isEmpty()) continue;   // nothing happens here any more
 
@@ -101,6 +107,7 @@ public class InsertionAssigner {
             onboard.addAll(boarding);
             result.add(new Stop(f, boarding, alighting));
         }
+        if (!waiting.isEmpty() || !onboard.isEmpty()) return null;
         return result;
     }
 

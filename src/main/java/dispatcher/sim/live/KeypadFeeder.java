@@ -11,7 +11,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import dispatcher.building.Building;
@@ -26,6 +28,9 @@ import dispatcher.timing.RunClock;
 // by hand with rideNow), so searching the log for "M1 " shows one passenger's whole trip.
 public class KeypadFeeder {
     private static final long GIVE_UP_PER_LEG_MS = 10 * 60_000L;   // safety: a car that never comes
+    private static final long RE_REQUEST_DELAY_MS = 10_000L;       // a party that stepped out presses again after this (as in Runner)
+    private final CarLoads carLoads;                               // who is in which car and their kg (null: no weights)
+    private final AtomicInteger steppedOut = new AtomicInteger();  // parties that stepped out because of an overload
 
     private final Map<Integer, Keypad> keypads = new HashMap<>();
     private final List<Passenger> passengers;   // sorted by time
@@ -48,6 +53,13 @@ public class KeypadFeeder {
     // brainUrl: the first sector's brain; in the tower sector s listens on that port + s.
     // doorBoard: the same board the elevators announce their door openings to.
     public KeypadFeeder(int nFloors, String brainUrl, List<Passenger> passengers, DoorBoard doorBoard) {
+        this(nFloors, brainUrl, passengers, doorBoard, null);
+    }
+
+    // carLoads: the same object the elevators use as their LoadSensor (null: weights aren't simulated).
+    // Without it the elevators would never close on anyone, so never pass one the elevators don't share.
+    public KeypadFeeder(int nFloors, String brainUrl, List<Passenger> passengers, DoorBoard doorBoard, CarLoads carLoads) {
+        this.carLoads = carLoads;
         this.doorBoard = doorBoard;
         // The elevator groups (sectors): a small or medium building is one group over all its floors
         List<Keypad.Group> allGroups = new ArrayList<>();
@@ -90,20 +102,51 @@ public class KeypadFeeder {
     // A passenger typed by hand: shows up now on `from`, wants `to`. Returns its label (M1, M2, ...).
     // The ride runs on its own thread, exactly like a scenario passenger's.
     public String rideNow(int from, int to) {
+        return rideNow(from, to, 80.0);
+    }
+
+    // The same, with the party's weight (e.g. 400 kg of furniture, to see an overload)
+    public String rideNow(int from, int to, double kg) {
+        return launch(from, to, kg, null);
+    }
+
+    // What a keypad showed after a press. typed: the floor pressed (in the tower the transfer floor on the way
+    // when the destination is in another sector); car: the car shown, or null if refused or the brain is down.
+    public record Press(String label, int floor, int typed, String screen, String car, String requestId) { }
+
+    // Like rideNow, but waits for the keypad's answer (an HTTP call: don't call this on a GUI's event thread).
+    // The ride then goes on by itself, like any other passenger's. null only if the ride ended before pressing.
+    public Press pressNow(int from, int to, double kg) throws InterruptedException {
+        CompletableFuture<Press> answer = new CompletableFuture<>();
+        launch(from, to, kg, answer);
+        try {
+            return answer.get();
+        } catch (ExecutionException e) {
+            throw new IllegalStateException(e.getCause());   // not expected: ride always completes it
+        }
+    }
+
+    // firstPress: completed with the keypad's answer to the first press (null: nobody waits for it)
+    private String launch(int from, int to, double kg, CompletableFuture<Press> firstPress) {
         if (from < 1 || from > nFloors || to < 1 || to > nFloors) {
             throw new IllegalArgumentException("floors must be 1-" + nFloors);
         }
         if (from == to) throw new IllegalArgumentException("from and to are the same floor");
+        if (!(kg > 0)) throw new IllegalArgumentException("the weight must be above 0 kg");
         String label = "M" + manualCount.incrementAndGet();
         double nowMinutes = (System.nanoTime() - start) / 60e9;
-        Passenger p = new Passenger(1, from, to, nowMinutes, 80.0);
-        Thread t = new Thread(() -> ride(p, label), "passenger-" + label);
+        Passenger p = new Passenger(1, from, to, nowMinutes, kg);
+        Thread t = new Thread(() -> ride(p, label, firstPress), "passenger-" + label);
         t.setDaemon(true);
         t.start();
         return label;
     }
 
     private void ride(Passenger p, String label) {
+        ride(p, label, null);
+    }
+
+    private void ride(Passenger p, String label, CompletableFuture<Press> firstPress) {
         try {
             // sleep until the passenger shows up in the scenario (p.getTime() is in minutes)
             long arrivalMs = (long) (p.getTime() * 60_000L);
@@ -124,12 +167,17 @@ public class KeypadFeeder {
                 Keypad keypad = keypads.get(at);
                 int seen = doorBoard.count();   // door openings so far: only later ones can be our car
                 String car;
+                String requestId;   // our ticket: we get on at the car's visit that lets this id on
                 synchronized (keypad) {
                     keypad.press(hop);
                     String goal = hop == p.getToFloor() ? "" : " (going to " + p.getToFloor() + ")";
                     String id = keypad.getLastRequestId() == null ? "" : " [" + keypad.getLastRequestId() + "]";
                     log(label, "Floor " + at + " -> " + hop + goal + ": " + keypad.getScreen() + id);
                     car = keypad.getLastElevatorId();
+                    requestId = keypad.getLastRequestId();
+                    if (firstPress != null) {   // someone (a GUI) waits for what the keypad showed
+                        firstPress.complete(new Press(label, at, hop, keypad.getScreen(), car, requestId));
+                    }
                 }
                 if (Double.isNaN(pressed)) pressed = now();
                 if (car == null) {                   // rejected or brain down: this passenger stops here
@@ -139,15 +187,27 @@ public class KeypadFeeder {
                 hops++;
                 note(label, p, hops, pressed, pickup, Double.NaN, "unfinished");
 
-                // watch our car: get in when it opens on our floor, get out when it then opens on the hop floor
-                int next = doorBoard.waitFor(car, at, seen, GIVE_UP_PER_LEG_MS);
+                // watch our car: get in when it opens on our floor AND it's our turn (on a lobby floor the brain
+                // may leave us for its next visit), get out when it then opens on the hop floor
+                int next = doorBoard.waitFor(car, at, seen, GIVE_UP_PER_LEG_MS, requestId);
                 if (next < 0) {
                     log(label, car + " never came to floor " + at + ", giving up");
                     note(label, p, hops, pressed, pickup, Double.NaN, "gave-up");
                     return;
                 }
+                // get on, then wait for the doors to close: on an overload we may be the ones stepping out
+                // (no CarLoads: weights aren't simulated, everyone fits)
+                double boardedAt = now();
+                if (carLoads != null && !carLoads.awaitClosing(car, label, carLoads.board(car, label, p.getWeight()))) {
+                    log(label, String.format(Locale.ROOT, "stepped out of %s at floor %d (overload, party of %.0f kg), "
+                            + "pressing again in %.0f s", car, at, p.getWeight(), RE_REQUEST_DELAY_MS / 1000.0));
+                    hops--;                            // that ride didn't happen
+                    steppedOut.incrementAndGet();
+                    Thread.sleep(RE_REQUEST_DELAY_MS);
+                    continue;                          // same floor, same hop: press again
+                }
                 if (Double.isNaN(pickup)) {
-                    pickup = now();
+                    pickup = boardedAt;
                     note(label, p, hops, pressed, pickup, Double.NaN, "unfinished");
                 }
                 log(label, "in " + car + " at floor " + at);
@@ -155,8 +215,10 @@ public class KeypadFeeder {
                 if (next < 0) {
                     log(label, car + " never reached floor " + hop + ", giving up");
                     note(label, p, hops, pressed, pickup, Double.NaN, "gave-up");
+                    if (carLoads != null) carLoads.alight(car, label);   // leaves the simulation: no ghost weight
                     return;
                 }
+                if (carLoads != null) carLoads.alight(car, label);
 
                 if (hop == p.getToFloor()) {
                     log(label, "arrived at floor " + hop);
@@ -168,7 +230,15 @@ public class KeypadFeeder {
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+        } finally {
+            // never leave pressNow waiting: if the ride ended before any press, it gets null (no effect otherwise)
+            if (firstPress != null) firstPress.complete(null);
         }
+    }
+
+    // How many times a party stepped out of an overloaded car so far
+    public int steppedOut() {
+        return steppedOut.get();
     }
 
     // Seconds since the scenario's minute 0

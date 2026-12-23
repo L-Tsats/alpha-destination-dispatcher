@@ -37,6 +37,7 @@ public class Runner {
     // Settings, forwarded to a fresh BrainCore at the start of every run
     private Double fixedSearchSeconds = null;
     private Double budgetOverride = null;   // null = use the real budget
+    private Double budgetCap = null;        // null = no cap on real seconds per search
     private boolean reSearchEnabled = true;
     private Double reSearchBudgetOverride = null;
     private boolean useInsertionAssignment = true;
@@ -55,19 +56,25 @@ public class Runner {
     // Ground-truth stats, sim side only: the brain never sees these
     private int overweightDepartures = 0;      // departures still over the rating (only a single heavy party can cause this)
     private int overweightChecks = 0;          // stops where the load was over the rating before anyone stepped out
+    private int repeatRefusals = 0;            // parties that were refused more than once (counted when it reaches 2)
+    private Map<Passenger, Integer> refusals = new HashMap<>();   // party -> how many times it stepped out
     private int stepOuts = 0;                  // parties that stepped out
     private double maxLoadKg = 0.0;            // highest load at departure
 
-    // Livelock guard: the same refusals over and over while nobody arrives anywhere
-    private static final int LIVELOCK_STEP_OUTS = 25;
-    private int stepOutsSinceDelivery = 0;
+    // Livelock guard: refusals keep happening while nobody arrives anywhere for this long (simulated seconds).
+    // (A count of step-outs misfired: one crowded lobby stop can refuse many parties at once, then move on.)
+    private static final double LIVELOCK_SECONDS = 30 * 60;
+    private double firstStepOutSinceDelivery = Double.NaN;   // NaN: no step-out since the last arrival
+
+    // Booked queues on lobby floors (see Capacity): the ground floor and the tower's transfer floors
+    private boolean lobbyQueues = true;
 
     // Thrown instead of looping forever (e.g. a weight-blind brain sending a car back to the same refusal)
     public static class LivelockException extends RuntimeException {
         public LivelockException(String message) { super(message); }
     }
 
-    private boolean attachSteppedOutWeight = false;   // forwarded to the brains
+    private boolean attachSteppedOutWeight = true;    // forwarded to the brains
 
     public Runner(int nFloors) {
         this(nFloors, 1);
@@ -98,12 +105,14 @@ public class Runner {
             b.setDirectionalSearch(directionalSearch);
             b.setFixedSearchSeconds(fixedSearchSeconds);
             b.setBudgetOverride(budgetOverride);
+            b.setBudgetCap(budgetCap);
             b.setReSearchBudgetOverride(reSearchBudgetOverride);
             b.setReSearchEnabled(reSearchEnabled);
             b.setUseInsertionAssignment(useInsertionAssignment);
             b.setNonImmediate(nonImmediate);
             b.setLoadModel(loadModel);
             b.setAttachSteppedOutWeight(attachSteppedOutWeight);
+            if (lobbyQueues) b.setLobbyFloors(lobbyFloors(s, sectors, floors));
             brains.add(b);
             for (int i = 0; i < cars; i++) {
                 sectorOfCar.put((char) ('A' + i) + suffix, s);
@@ -143,7 +152,7 @@ public class Runner {
         Map<String, Set<String>> inside = new HashMap<>();        // elevator -> request ids truly inside
         Map<String, Double> loadKg = new HashMap<>();             // elevator -> true load
         Map<String, Double> peakKg = new HashMap<>();             // elevator -> overload peak at its last stop (if any)
-        stepOutsSinceDelivery = 0;
+        firstStepOutSinceDelivery = Double.NaN;
         Map<String, Integer> hopOf = new HashMap<>();             // request id -> floor that ride ends on
         Map<Passenger, Integer> standingOn = new HashMap<>();     // party -> transfer floor it is waiting on
         Map<Passenger, Double> legStart = new HashMap<>();        // party -> when it reached its current keypad
@@ -155,6 +164,8 @@ public class Runner {
         overweightDepartures = 0;
         overweightChecks = 0;
         stepOuts = 0;
+        repeatRefusals = 0;
+        refusals = new HashMap<>();
         maxLoadKg = 0.0;
         stepOutRandom = new Random(stepOutSeed);
 
@@ -219,7 +230,7 @@ public class Runner {
                             int hop = hopOf.get(id);
                             double since = legStart.getOrDefault(p, p.getTime() * 60);
                             rideJourneys.put(rideId.get(p), arrival - since);   // this ride is done
-                            stepOutsSinceDelivery = 0;                          // progress
+                            firstStepOutSinceDelivery = Double.NaN;             // progress
                             if (hop != p.getToFloor()) {
                                 rideId.remove(p);                               // the next press is a new ride
                                 standingOn.put(p, hop);
@@ -253,6 +264,7 @@ public class Runner {
                         Passenger p = passengerById.get(outId);
                         load -= p.getWeight();
                         outHere++;
+                        if (refusals.merge(p, 1, Integer::sum) == 2) repeatRefusals++;   // refused a second time
                     }
                     double departure = b.getCar(carId).getNextDecisionTime() + outHere * recheckSeconds;
 
@@ -264,10 +276,13 @@ public class Runner {
                         }
                     }
                     stepOuts += outHere;
-                    stepOutsSinceDelivery += outHere;
-                    if (stepOutsSinceDelivery > LIVELOCK_STEP_OUTS) {
-                        throw new LivelockException(stepOutsSinceDelivery + " step-outs in a row without anyone arriving (at "
-                                + String.format(Locale.ROOT, "%.0f", clock) + " s)");
+                    if (outHere > 0) {
+                        if (Double.isNaN(firstStepOutSinceDelivery)) firstStepOutSinceDelivery = clock;
+                        if (clock - firstStepOutSinceDelivery > LIVELOCK_SECONDS) {
+                            throw new LivelockException("refusals for " + String.format(Locale.ROOT, "%.0f",
+                                    clock - firstStepOutSinceDelivery) + " s without anyone arriving (at "
+                                    + String.format(Locale.ROOT, "%.0f", clock) + " s)");
+                        }
                     }
 
                     // 5. True waits for those who really got in, per ride
@@ -347,6 +362,11 @@ public class Runner {
         return stepOuts;
     }
 
+    // how many parties were refused (stepped out) more than once
+    public int getRepeatRefusals() {
+        return repeatRefusals;
+    }
+
     // re-searches because a weight reading broke a car's plan (weight rule only)
     public int getWeightReplans() {
         return brains.stream().mapToInt(BrainCore::getWeightReplans).sum();
@@ -354,6 +374,18 @@ public class Runner {
 
     public void setLoadModel(LoadModel loadModel) {
         this.loadModel = loadModel;
+    }
+
+    // false: no booked queues anywhere (every floor: everyone booked for the car boards at its first visit)
+    public void setLobbyQueues(boolean on) {
+        this.lobbyQueues = on;
+    }
+
+    // A sector brain's lobby floors, in its own numbering: its bottom floor (the ground floor, or the transfer
+    // floor below it) and, except in the top sector, its top floor (the transfer floor above it)
+    // (public: the live run, app/Main, gives its brains the same floors)
+    public static Set<Integer> lobbyFloors(int sector, int sectors, int sectorFloors) {
+        return sector < sectors - 1 ? Set.of(1, sectorFloors) : Set.of(1);
     }
 
     // false: cars never report their weight or overloads (the brain only has its estimate)
@@ -402,6 +434,11 @@ public class Runner {
 
     void setStepOutSeed(long seed) {
         this.stepOutSeed = seed;
+    }
+
+    // at most this many real seconds per search (null = no cap); long budgets are shortened, short ones kept
+    public void setBudgetCap(Double cap) {
+        this.budgetCap = cap;
     }
 
     // forces every search to use this budget (huge = never cut off: accuracy-only runs)

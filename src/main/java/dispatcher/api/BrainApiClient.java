@@ -5,6 +5,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.util.Locale;
 
 import com.google.gson.Gson;
 
@@ -69,8 +70,20 @@ public class BrainApiClient {
     //Communication with Elevator
 
     public NextDestinationResponse getNextDest(String elevatorID) throws IOException, InterruptedException{
-        
-        HttpRequest request = HttpRequest.newBuilder().uri(baseURI.resolve("api/elevators/" + elevatorID + "/next-destination")).GET().build();
+        return getNextDest(elevatorID, null, null);
+    }
+
+    // loadKg: the car's weight as its doors closed (null: not sent). peakKg: only after an overload at that stop.
+    // Sent as ?loadKg=412.5&peakKg=700.0 (Locale.ROOT: a dot, whatever the computer's language)
+    public NextDestinationResponse getNextDest(String elevatorID, Double loadKg, Double peakKg)
+            throws IOException, InterruptedException {
+        String path = "api/elevators/" + elevatorID + "/next-destination";
+        if (loadKg != null) {
+            path += String.format(Locale.ROOT, "?loadKg=%.1f", loadKg);
+            if (peakKg != null) path += String.format(Locale.ROOT, "&peakKg=%.1f", peakKg);
+        }
+
+        HttpRequest request = HttpRequest.newBuilder().uri(baseURI.resolve(path)).GET().build();
 
         HttpClient client = HttpClient.newHttpClient();
 

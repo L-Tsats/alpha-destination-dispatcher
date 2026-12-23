@@ -33,32 +33,60 @@ import dispatcher.sim.traffic.TrafficType;
  * Every finished run appends one CSV row and flushes, so stopping it halfway loses nothing.
  *
  * Run (from the repo root, after  mvn package):
- *   java -cp target\alpha-destination-dispatcher-1.0-SNAPSHOT.jar dispatcher.experiments.CompareRules [seeds] [limitSeconds] [file.csv]
- *   defaults: 20 seeds, 300 s per run, compare-rules.csv
+ *   java -cp target\alpha-destination-dispatcher-1.0-SNAPSHOT.jar dispatcher.experiments.CompareRules [seeds] [limitSeconds] [file.csv] [preset]
+ *   defaults: 20 seeds, 300 s per run, compare-rules.csv, the full capacity-rule sweep
+ *   preset "lobby": only the lobby rush, booked lobby queue off vs on (see applyPreset)
  */
 public class CompareRules {
 
     // ---------- what to sweep: edit here ----------
     private static final int MINUTES = 60;
-    private static final TrafficType[] TRAFFIC = {TrafficType.MIXED, TrafficType.UP_PEAK};
+    private static TrafficType[] TRAFFIC = {TrafficType.MIXED, TrafficType.UP_PEAK};
     private static final Map<Building, double[]> LAMBDAS = new LinkedHashMap<>();   // parties per minute (constant)
-    static {
-        LAMBDAS.put(Building.SMALL,  new double[] {1, 2, 3, 4});    // calm -> about saturated (MIXED)
-        LAMBDAS.put(Building.MEDIUM, new double[] {2, 4, 6, 8});
-    }
     // All with cars reporting their load and overloads (bypass when full, overload floors, priority re-press)
-    private record Rule(LoadModel model, boolean attachSteppedOutWeight) { }
+    private record Rule(LoadModel model, boolean attachSteppedOutWeight, boolean lobbyQueues) { }
     private static final Map<String, Rule> RULES = new LinkedHashMap<>();
     static {
-        RULES.put("requests3", new Rule(LoadModel.DEFAULT, false));
-        RULES.put("weight99", new Rule(LoadModel.weight(630, 0.99), false));
-        RULES.put("weight99+kg", new Rule(LoadModel.weight(630, 0.99), true));   // re-press also gets the stepped-out kg
+        // default sweep: the capacity rules (lobby queues on in all of them)
+        LAMBDAS.put(Building.SMALL,  new double[] {1, 2, 3, 4});    // calm -> about saturated (MIXED)
+        LAMBDAS.put(Building.MEDIUM, new double[] {2, 4, 6, 8});
+        RULES.put("requests3", new Rule(LoadModel.DEFAULT, false, true));
+        RULES.put("weight99", new Rule(LoadModel.weight(630, 0.99), false, true));
+        RULES.put("weight99+kg", new Rule(LoadModel.weight(630, 0.99), true, true));   // re-press also gets the stepped-out kg
     }
-    private static final double FIXED_SEARCH_SECONDS = 0.1;   // simulated cost of every decision
+
+    // Preset "lobby": only the lobby rush at and past saturation, booked lobby queue off vs on (3-request rule).
+    // Analyse with the OFF row as the base:  python analyze_rules.py compare-lobby.csv nolobby
+    // Preset "lobbyonly": the same loads with only the booked-queue version (the one we would deploy).
+    // Preset "slots": the lobby queue with the plain party cap (base) against the same with weighted slots, where a refused
+    // party's known weight counts several slots. Analyse with the base:  python analyze_rules.py compare-slots.csv base
+    private static void applyPreset(String name) {
+        if (!name.equals("lobby") && !name.equals("lobbyonly") && !name.equals("slots")) {
+            throw new IllegalArgumentException("unknown preset: " + name + " (try: lobby, lobbyonly, slots)");
+        }
+        TRAFFIC = new TrafficType[] {TrafficType.UP_PEAK};
+        LAMBDAS.clear();
+        RULES.clear();
+        if (name.equals("slots")) {
+            LAMBDAS.put(Building.SMALL,  new double[] {4, 5});    // where refusals happen at all
+            LAMBDAS.put(Building.MEDIUM, new double[] {6});
+            RULES.put("base", new Rule(LoadModel.DEFAULT, false, true));
+            RULES.put("slots", new Rule(LoadModel.requests(3, 630), true, true));
+            return;
+        }
+        LAMBDAS.put(Building.SMALL,  new double[] {3, 4, 5});
+        LAMBDAS.put(Building.MEDIUM, new double[] {4, 6, 8});
+        if (name.equals("lobby")) RULES.put("nolobby", new Rule(LoadModel.DEFAULT, false, false));
+        RULES.put("lobby", new Rule(LoadModel.DEFAULT, false, true));
+    }
+    // Every decision costs the sim the real time its search took (searches are milliseconds now),
+    // and no search may take more than BUDGET_CAP_SECONDS of real time
+    private static final Double FIXED_SEARCH_SECONDS = null;
+    private static final double BUDGET_CAP_SECONDS = 1.0;
 
     private static final String HEADER = "seed,building,traffic,lambda,minutes,rule,status,passengers,delivered,"
             + "waitMean,waitMax,journeyMean,journeyMax,stepOuts,overweightChecks,overweightDepartures,weightReplans,"
-            + "priorityMatches,realSeconds,searchTotalMs,searchMaxMs";
+            + "priorityMatches,realSeconds,searchTotalMs,searchMaxMs,overdueSearches,repeatRefusals";
 
     private record Result(String status, PlanEvaluation e, Runner r, double realSeconds) { }
 
@@ -66,6 +94,7 @@ public class CompareRules {
         int seeds = args.length > 0 ? Integer.parseInt(args[0]) : 20;
         long limitSeconds = args.length > 1 ? Long.parseLong(args[1]) : 300;
         Path out = Path.of(args.length > 2 ? args[2] : "compare-rules.csv");
+        if (args.length > 3) applyPreset(args[3]);
 
         boolean newFile = !Files.exists(out);
         Set<String> blownUp = new HashSet<>();   // settings that already hit the limit: not worth retrying
@@ -109,7 +138,9 @@ public class CompareRules {
         Runner runner = new Runner(b);
         runner.setLoadModel(rule.model());
         runner.setAttachSteppedOutWeight(rule.attachSteppedOutWeight());
+        runner.setLobbyQueues(rule.lobbyQueues());
         runner.setFixedSearchSeconds(FIXED_SEARCH_SECONDS);
+        runner.setBudgetCap(BUDGET_CAP_SECONDS);
 
         TimedRun.Outcome<PlanEvaluation> o = TimedRun.run(() -> runner.run(ps, false), limitSeconds);
         return new Result(o.status(), o.value(), o.value() == null ? null : runner, o.realSeconds());
@@ -118,15 +149,16 @@ public class CompareRules {
     private static String row(int seed, Building b, TrafficType traffic, double lambda, String rule, int passengers, Result r) {
         String head = String.format(Locale.ROOT, "%d,%s,%s,%.1f,%d,%s,%s,%d,", seed, b, traffic, lambda, MINUTES, rule, r.status(), passengers);
         if (r.e() == null) {
-            return head + ",,,,,,,,,," + String.format(Locale.ROOT, "%.1f", r.realSeconds()) + ",,";
+            return head + ",,,,,,,,,," + String.format(Locale.ROOT, "%.1f", r.realSeconds()) + ",,,,";
         }
         PlanEvaluation e = r.e();
         Runner x = r.r();
-        return head + String.format(Locale.ROOT, "%d,%.2f,%.2f,%.2f,%.2f,%d,%d,%d,%d,%d,%.1f,%.1f,%.2f",
+        return head + String.format(Locale.ROOT, "%d,%.2f,%.2f,%.2f,%.2f,%d,%d,%d,%d,%d,%.1f,%.1f,%.2f,%d,%d",
                 e.getDeliveryWaits().size(),
                 PlanScorer.pickupMean(e), PlanScorer.maxPickupWait(e),
                 PlanScorer.deliveryMean(e), PlanScorer.maxDeliveryWait(e),
                 x.getStepOuts(), x.getOverweightChecks(), x.getOverweightDepartures(), x.getWeightReplans(),
-                x.getPriorityMatches(), r.realSeconds(), x.getTotalSearchMs(), x.getMaxSearchMs());
+                x.getPriorityMatches(), r.realSeconds(), x.getTotalSearchMs(), x.getMaxSearchMs(),
+                x.getOverdueSearches(), x.getRepeatRefusals());
     }
 }

@@ -17,7 +17,7 @@ public record LoadReading(Set<String> riderIds, double kg) {
         riderIds = Set.copyOf(riderIds);
     }
 
-    public boolean measured(Request r) {
+    public boolean measured(Request r) { // Request r was included in the kg sum
         return !Double.isNaN(kg) && riderIds.contains(r.getRequestId());
     }
 

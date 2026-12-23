@@ -4,22 +4,17 @@ package dispatcher.app;
 import java.io.FileOutputStream;
 import java.io.PrintStream;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Scanner;
-import java.util.TreeSet;
 
-import dispatcher.api.BrainServer;
 import dispatcher.building.Building;
-import dispatcher.devices.elevator.ElevatorController;
 import dispatcher.dispatch.eval.PlanEvaluation;
 import dispatcher.dispatch.eval.PlanScorer;
 import dispatcher.scenario.ScenarioFile;
-import dispatcher.sim.live.DoorBoard;
-import dispatcher.sim.live.KeypadFeeder;
+import dispatcher.sim.live.LiveSystem;
 import dispatcher.sim.traffic.Passenger;
 import dispatcher.timing.RunClock;
 
@@ -31,7 +26,6 @@ public class Main {
     //                 instead of staying open for the scenario's full length
     public static void main(String[] args) throws Exception {
         RunClock.start();   // every log line's "[ x.xx s]" counts from here
-        String url = "http://localhost:8080";   // the first sector's brain; sector s listens on 8080 + s
         String first = args.length >= 1 ? args[0] : "SMALL";
         String mode = args.length >= 2 && args[1].equalsIgnoreCase("LOOK") ? "LOOK" : "MCTS";
         boolean fast = args.length >= 3 && args[2].equalsIgnoreCase("fast");
@@ -58,47 +52,19 @@ public class Main {
         PrintStream console = System.out;   // kept for the manual-passenger prompt (everything else goes to the log)
         System.setOut(new PrintStream(new FileOutputStream("run-log.txt"), true)); // System.out in our log file, not the console
 
-        // elevators post their door openings here; transferring passengers watch it
-        DoorBoard doorBoard = new DoorBoard();
-
-        // --- one brain per sector (SMALL and MEDIUM have one sector, TOWER has five) ---
+        // --- the brains (one per sector), the elevators and the passengers: see LiveSystem ---
+        System.out.println(RunClock.stamp() + " Scenario: " + scenario);
         int sectors = building.sectorCount();
-        List<BrainServer> servers = new ArrayList<>();
-        Map<String, ElevatorController> cars = new HashMap<>();   // by id, for looking at a car's inside panel
-        for (int s = 0; s < sectors; s++) {
-            int port = 8080 + s;
-            int sectorFloors = building.sectorFloors(s);
-            String suffix = String.valueOf(s + 1);   // sector 1 -> cars A1, B1, ...
-            BrainServer server = new BrainServer(port, sectorFloors, building.carsPerSector(), suffix);
-            server.setDirectionalSearch(mode.equals("LOOK"));
-            server.setEventLog(Path.of(sectors == 1 ? "events.jsonl" : "events-" + (s + 1) + ".jsonl"));
-            server.start();
-            servers.add(server);
-            int min = building.sectorMin(s);
-            System.out.println(RunClock.stamp() + " Brain " + (s + 1) + " running on port " + port
-                    + " (floors " + min + "-" + (min + sectorFloors - 1) + ", " + building.carsPerSector()
-                    + " elevators, " + mode + " dispatcher, on " + scenario + " scenario)");
-
-            // --- fire up this sector's elevators ---
-            for (int i = 0; i < building.carsPerSector(); i++) {
-                String id = (char) ('A' + i) + suffix;
-                ElevatorController car = new ElevatorController(id, sectorFloors, Building.sectorUrl(url, s), s, doorBoard);
-                cars.put(id, car);
-                Thread t = new Thread(car, "elevator-" + id);
-                t.setDaemon(true);   // daemon: these threads don't keep the program alive at the end
-                t.start();
-            }
-        }
+        LiveSystem live = LiveSystem.start(building, passengers, mode.equals("LOOK"));
 
         // --- passengers press their keypads in real time  ---
         long start = System.nanoTime();
-        KeypadFeeder feeder = new KeypadFeeder(floors, url, passengers, doorBoard);
         if (fast) {
             console.println("Fast run: no typing; it ends when the last passenger has arrived. The log is run-log.txt.");
         } else {
-            startConsole(feeder, cars, floors, lengthMinutes, console);
+            startConsole(live, lengthMinutes, console);
         }
-        feeder.run();   // returns once every scenario passenger has arrived (transfers included)
+        live.runScenario();   // returns once every scenario passenger has arrived (transfers included)
 
         // --- typing on: stay open until the scenario's time frame is over, so there is time to play ---
         if (!fast) {
@@ -111,15 +77,14 @@ public class Main {
 
         // --- then wait until every elevator has finished (safety limit: 5 more minutes) ---
         long giveUp = System.currentTimeMillis() + 5 * 60_000;
-        while (!allIdle(servers) && System.currentTimeMillis() < giveUp) {
+        while (!live.allIdle() && System.currentTimeMillis() < giveUp) {
             Thread.sleep(500);
         }
 
         // ===== THE RESULT: what each brain achieved over the rides it served =====
         // wait = keypad press -> pickup, journey = keypad press -> drop-off, from the brains' own results.
         // Each sector is judged on its own rides; a passenger who changes cars is simply one ride per sector.
-        List<PlanEvaluation> sectorResults = new ArrayList<>();
-        for (BrainServer server : servers) sectorResults.add(server.results());
+        List<PlanEvaluation> sectorResults = live.sectorResults();
 
         Map<String, Double> allWaits = new HashMap<>();      // every sector's rides, keyed "S2 r-00001"
         Map<String, Double> allJourneys = new HashMap<>();
@@ -148,11 +113,13 @@ public class Main {
         PlanEvaluation r = new PlanEvaluation(allWaits, allJourneys);
         System.out.printf(Locale.ROOT, "Wait:     mean %.1f s   max %.1f s%n", PlanScorer.pickupMean(r), PlanScorer.maxPickupWait(r));
         System.out.printf(Locale.ROOT, "Journey:  mean %.1f s   max %.1f s%n", PlanScorer.deliveryMean(r), PlanScorer.maxDeliveryWait(r));
+        System.out.println("Step-outs (overloads): " + live.steppedOut()
+                + "   (the brains count a party that stepped out as picked up; trips.csv has the real waits)");
 
         // ===== whole trips, as the passengers lived them (transfers included): one row per passenger =====
-        feeder.writeTrips(Path.of("trips.csv"));
+        live.writeTrips(Path.of("trips.csv"));
 
-        for (BrainServer server : servers) server.stop();
+        live.stop();
         console.println("Done. The results are at the end of run-log.txt; every passenger's whole trip is in trips.csv.");
         System.exit(0);   // ends the program, including the daemon elevator threads
     }
@@ -165,10 +132,11 @@ public class Main {
     //   p FROM TO   send a passenger in (their trip is in the log under their label, M1, M2, ...)
     //   c A1        step into car A1: show its inside panel, and again every time it gets a new stop
     //   c           step out (stop showing)
-    private static void startConsole(KeypadFeeder feeder, Map<String, ElevatorController> cars, int floors,
-                                     int lengthMinutes, PrintStream console) {
+    private static void startConsole(LiveSystem live, int lengthMinutes, PrintStream console) {
+        int floors = live.floors();
         console.println("Running for " + lengthMinutes + " min. The log is run-log.txt. Commands:");
-        console.println("  p FROM TO   add a passenger (floors 1-" + floors + "), e.g. p 5 " + Math.min(floors, 30));
+        console.println("  p FROM TO [KG]   add a passenger (floors 1-" + floors + ", 80 kg unless given), e.g. p 5 "
+                + Math.min(floors, 30) + "   or   p 1 9 450");
         console.println("  c CAR       watch a car's inside panel, e.g. c A1   (c alone stops)");
 
         Thread reader = new Thread(() -> {
@@ -177,8 +145,8 @@ public class Main {
                 String[] p = in.nextLine().trim().split("\\s+");
                 if (p.length == 1 && p[0].isEmpty()) continue;
                 switch (p[0].toLowerCase(Locale.ROOT)) {
-                    case "p" -> addPassenger(feeder, p, console);
-                    case "c" -> watchCar(cars, p, console);
+                    case "p" -> addPassenger(live, p, console);
+                    case "c" -> watchCar(live, p, console);
                     default -> console.println("Commands: p FROM TO  |  c CAR  |  c");
                 }
             }
@@ -193,7 +161,7 @@ public class Main {
             while (true) {
                 String car = watchedCar;
                 if (car != null) {
-                    int floor = cars.get(car).getScreen();
+                    int floor = live.car(car).target();
                     if (!car.equals(shownCar) || floor != shownFloor) {
                         console.println("[" + car + " panel] " + floor);
                         shownFloor = floor;
@@ -207,47 +175,41 @@ public class Main {
         panel.start();
     }
 
-    private static void addPassenger(KeypadFeeder feeder, String[] p, PrintStream console) {
+    private static void addPassenger(LiveSystem live, String[] p, PrintStream console) {
         if (!manualOpen) {
             console.println("Scenario time is over: no more passengers.");
             return;
         }
-        if (p.length != 3) {
-            console.println("Type: p FROM TO   e.g. p 5 12");
+        if (p.length != 3 && p.length != 4) {
+            console.println("Type: p FROM TO [KG]   e.g. p 5 12   or   p 1 9 450");
             return;
         }
         try {
             int from = Integer.parseInt(p[1]);
             int to = Integer.parseInt(p[2]);
-            String label = feeder.rideNow(from, to);
-            console.println(label + " sent: " + from + " -> " + to + "   (search run-log.txt for \"" + label + " \")");
+            double kg = p.length == 4 ? Double.parseDouble(p[3]) : 80.0;
+            String label = live.rideNow(from, to, kg);
+            console.println(label + " sent: " + from + " -> " + to + String.format(Locale.ROOT, ", %.0f kg", kg)
+                    + "   (search run-log.txt for \"" + label + " \")");
         } catch (NumberFormatException e) {
-            console.println("Floors must be whole numbers, e.g. p 5 12");
+            console.println("Floors must be whole numbers and KG a number, e.g. p 5 12 or p 1 9 450");
         } catch (IllegalArgumentException e) {
             console.println("Not sent: " + e.getMessage());
         }
     }
 
-    private static void watchCar(Map<String, ElevatorController> cars, String[] p, PrintStream console) {
+    private static void watchCar(LiveSystem live, String[] p, PrintStream console) {
         if (p.length == 1) {
             if (watchedCar != null) console.println("Stepped out of " + watchedCar + ".");
             watchedCar = null;
             return;
         }
         String id = p[1].toUpperCase(Locale.ROOT);
-        if (!cars.containsKey(id)) {
-            console.println("No car " + id + ". Cars here: " + new TreeSet<>(cars.keySet()));
+        if (!live.carIds().contains(id)) {
+            console.println("No car " + id + ". Cars here: " + live.carIds());
             return;
         }
         watchedCar = id;   // the panel thread prints it straight away, then on every new stop
-    }
-
-    // True when every sector's elevators are all idle (for finishing the run))
-    private static boolean allIdle(List<BrainServer> servers) {
-        for (BrainServer server : servers) {
-            if (!server.allIdle()) return false;
-        }
-        return true;
     }
 
     private static List<Passenger> towerDemoScenario() {

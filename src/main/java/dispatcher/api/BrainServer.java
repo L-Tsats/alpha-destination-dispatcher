@@ -6,9 +6,12 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -22,6 +25,7 @@ import dispatcher.api.dto.NextDestinationResponse;
 import dispatcher.api.dto.PassengerRequest;
 import dispatcher.dispatch.brain.BrainCore;
 import dispatcher.dispatch.eval.PlanEvaluation;
+import dispatcher.dispatch.eval.Request;
 
 public class BrainServer {
     private final HttpServer server;
@@ -110,6 +114,13 @@ public class BrainServer {
 
     public void setPollTimeoutMs(long ms) { this.pollTimeoutMs = ms; }
 
+    // Floors with a booked queue, in this brain's own floor numbers (see Capacity.boardersAt). Default: none.
+    public void setLobbyFloors(Set<Integer> lobbyFloors) {
+        synchronized (brain) {
+            brain.setLobbyFloors(lobbyFloors);
+        }
+    }
+
     // ---------- HTTP handlers ----------
 
     private void handleRequest(HttpExchange exchange) throws IOException {
@@ -167,12 +178,36 @@ public class BrainServer {
             return;
         }
 
+        // The car's weight as its doors closed (optional), and the overload peak (only after an overload)
+        Double loadKg, peakKg;
+        try {
+            Map<String, String> query = queryOf(exchange);
+            loadKg = number(query.get("loadKg"));
+            peakKg = number(query.get("peakKg"));
+        } catch (NumberFormatException e) {
+            sendJson(exchange, 400, "{\"error\":\"loadKg and peakKg must be numbers\"}");
+            return;
+        }
+        if ((loadKg != null && loadKg < 0) || (peakKg != null && (loadKg == null || peakKg < loadKg))) {
+            sendJson(exchange, 400, "{\"error\":\"need loadKg >= 0, and peakKg only with loadKg and not below it\"}");
+            return;
+        }
+
         // Long polling: if there is no stop yet, hold the request open until a keypad
         // request wakes us (notifyAll in handleRequest) or the timeout passes.
         Integer nextFloor;
+        List<String> boarding = null;   // who the brain lets on at that stop
         synchronized (brain) {
             long deadline = System.currentTimeMillis() + pollTimeoutMs;
-            nextFloor = brain.nextDestination(elevatorId, now());
+            if (loadKg != null) {
+                Map<String, Object> fields = new LinkedHashMap<>();
+                fields.put("elevator", elevatorId);
+                fields.put("loadKg", loadKg);
+                if (peakKg != null) fields.put("peakKg", peakKg);
+                logEvent(now(), "reading", fields);
+            }
+            // the reading is given once; the calls while waiting carry none
+            nextFloor = brain.nextDestination(elevatorId, now(), loadKg, peakKg);
             while (nextFloor == null) {
                 long left = deadline - System.currentTimeMillis();
                 if (left <= 0) break;                 // timed out: answer 204, the elevator asks again
@@ -185,7 +220,10 @@ public class BrainServer {
                 nextFloor = brain.nextDestination(elevatorId, now());
             }
             if (nextFloor != null) {
-                logEvent(now(), "next-destination", Map.of("elevator", elevatorId, "floor", nextFloor));
+                boarding = new ArrayList<>();
+                for (Request r : brain.lastStop(elevatorId).getBoarding()) boarding.add(r.getRequestId());
+                logEvent(now(), "next-destination", Map.of("elevator", elevatorId, "floor", nextFloor,
+                        "boarding", boarding));
             }
         }
 
@@ -194,7 +232,7 @@ public class BrainServer {
                 exchange.sendResponseHeaders(204, -1);
             }
         } else {
-            sendJson(exchange, 200, gson.toJson(new NextDestinationResponse(nextFloor)));
+            sendJson(exchange, 200, gson.toJson(new NextDestinationResponse(nextFloor, boarding)));
         }
 
     }
@@ -211,6 +249,26 @@ public class BrainServer {
     }
 
     // --- plumbing ---
+
+    // "loadKg=412.5&peakKg=700" -> {loadKg=412.5, peakKg=700}; no query -> empty
+    private static Map<String, String> queryOf(HttpExchange exchange) {
+        Map<String, String> out = new HashMap<>();
+        String q = exchange.getRequestURI().getQuery();
+        if (q == null || q.isEmpty()) return out;
+        for (String pair : q.split("&")) {
+            int eq = pair.indexOf('=');
+            if (eq > 0) out.put(pair.substring(0, eq), pair.substring(eq + 1));
+        }
+        return out;
+    }
+
+    // null stays null; anything else must be a finite number
+    private static Double number(String s) {
+        if (s == null) return null;
+        double v = Double.parseDouble(s);
+        if (!Double.isFinite(v)) throw new NumberFormatException("not finite: " + s);
+        return v;
+    }
 
     // Call only while holding the brain lock (keeps lines in order)
     private void logEvent(double t, String type, Map<String, Object> fields) {

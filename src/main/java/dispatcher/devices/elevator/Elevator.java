@@ -6,7 +6,7 @@ public class Elevator {
 
     private volatile int currentFloor;   // volatile: written by the elevator's thread, read by others (tests, GUI)
     private String id;
-    private ElevatorState currentState;
+    private volatile ElevatorState currentState;   // volatile for the same reason (a GUI reads it)
     
     
     public Elevator(String id, int startingFloor) {

@@ -51,6 +51,7 @@ public class BrainCore {
 
     private Double fixedSearchSeconds = null;
     private Double budgetOverride = null;   // null = use the real budget
+    private Double budgetCap = null;        // null = no cap (see setBudgetCap)
     private boolean reSearchEnabled = true;
     private Double reSearchBudgetOverride = null;
     private boolean useInsertionAssignment = true;
@@ -61,14 +62,16 @@ public class BrainCore {
 
     // The capacity rule every planner uses (default: the old 3-request rule)
     private LoadModel loadModel = LoadModel.DEFAULT;
+    private Set<Integer> lobbyFloors = Set.of();   // floors with a booked queue (this brain's own floor numbers)
     private int weightReplans = 0;   // re-searches because a weight reading broke the plan
 
     // Overload handling (needs cars that report their load). See Capacity for the planner side.
     private double ratedKg = 630.0;
     private double fullFraction = 0.8;              // a reading at or above 80% of the rating: the car is FULL (bypass)
     private double priorityWindowSeconds = 30.0;    // a matching request this soon after an overload is the refused party
+    private static final double DEPARTURE_REPLAN_SECONDS = 0.2;   // budget of a re-plan while the car waits to leave
     private double priorityWeight = 2.0;            // its pickup wait counts this many times when choosing its car
-    private boolean attachSteppedOutWeight = false; // also give it the weight that stepped out (off by default)
+    private boolean attachSteppedOutWeight = true;  // also give it the weight that stepped out (on by default)
     private int priorityMatches = 0;
 
     // An overload the brain heard about: where, when, where everyone inside was going, and how much stepped out
@@ -149,6 +152,16 @@ public class BrainCore {
         this.fixedSearchSeconds = fixedSearchSeconds;
     }
 
+    // At most this many real seconds per search, whatever the budget would be (null = no cap).
+    // Unlike budgetOverride (which stops a search mid-way in the runner because anew even occured), it only shortens long budgets.
+    public void setBudgetCap(Double budgetCap) {
+        this.budgetCap = budgetCap;
+    }
+
+    private double capped(double budget) {
+        return budgetCap == null ? budget : Math.min(budget, budgetCap);
+    }
+
     public void setBudgetOverride(Double budgetOverride) {
         this.budgetOverride = budgetOverride;
     }
@@ -190,7 +203,18 @@ public class BrainCore {
         LoadReading reading = car.getLoadReading();
         boolean full = !Double.isNaN(reading.kg()) && !reading.riderIds().isEmpty()
                 && reading.kg() >= fullFraction * ratedKg;
-        return new Capacity(loadModel, reading, full, car.getOverloadFloors());
+        return new Capacity(loadModel, reading, full, car.getOverloadFloors(), lobbyFloors); // Either party-cap or weight-cap
+    }
+
+    // For tests: the load rules the planners would get for this car right now
+    Capacity capacityFor(String carId) {
+        return capacity(getCar(carId));
+    }
+
+    // Floors with a booked queue (see Capacity): the ground floor, and in the tower the transfer floors.
+    // Empty (the default): no lobby rule anywhere, everyone waiting at a floor boards at the car's first visit.
+    public void setLobbyFloors(Set<Integer> lobbyFloors) {
+        this.lobbyFloors = Set.copyOf(lobbyFloors);
     }
 
     // A new request from an overload floor, soon after, going where someone inside was going: the refused party.
@@ -248,7 +272,7 @@ public class BrainCore {
 
         // the last search for this car was cut short: try again while the doors are open
         if(reSearchEnabled && plan.isSearchIncomplete()) {
-            replan(plan, arrival);
+            replan(plan, arrival, Dwell.SECONDS);   // the doors are open for this long anyway
         }
 
         return car.getNextDecisionTime();
@@ -427,7 +451,7 @@ public class BrainCore {
                 : (car.isIdle() ? 1.0 : Math.max(0.05, car.getNextDecisionTime() - clockTime));
 
         search.setCapacity(capacity(car));
-        List<Stop> route = search.searchBestroute(requests, car.getDestFloor(), start, budget);
+        List<Stop> route = search.searchBestroute(requests, car.getDestFloor(), start, capped(budget));
         if (route == null) return new Graded(null, Double.POSITIVE_INFINITY, search.wasAborted());   // impossible (or cut off)
         return new Graded(route, PlanScorer.deliveryTotal(search.getBestPlanEvaluation()), search.wasAborted());
     }
@@ -450,6 +474,7 @@ public class BrainCore {
     // The car's best route from where it will be (its destination floor), with Search or DirectionalSearch,
     // under its load rules. The time it took is added to the search statistics. null: no plan came out.
     private Timed timedRoute(CarPlan plan, double startTime, double budget) {
+        budget = capped(budget);
         Car car = plan.getCar();
         Capacity cap = capacity(car);
         long t0 = System.nanoTime();
@@ -458,7 +483,8 @@ public class BrainCore {
             route = directionalSearch.getSuboptimalStops(plan.getRequests(), car.getDestFloor(), car.getId(), cap);
         } else {
             search.setCapacity(cap);
-            route = search.searchBestroute(plan.getRequests(), car.getDestFloor(), startTime, budget);
+            // the car's current route (e.g. the insertion route) lets the search skip everything worse than it
+            route = search.searchBestroute(plan.getRequests(), car.getDestFloor(), startTime, budget, plan.getRoute());
         }
         double ms = (System.nanoTime() - t0) / 1_000_000.0;
         totalSearchMs += ms;
@@ -466,9 +492,10 @@ public class BrainCore {
         return new Timed(route, ms);
     }
 
-    // Plans the car's route again (dwell-time budget). Keeps the old route if no plan came out.
-    private void replan(CarPlan plan, double startTime) {
-        double budget = reSearchBudgetOverride != null ? reSearchBudgetOverride : Dwell.SECONDS;
+    // Plans the car's route again. Keeps the old route if no plan came out.
+    // budget: seconds the search may take (reSearchBudgetOverride replaces it when set)
+    private void replan(CarPlan plan, double startTime, double budget) {
+        if (reSearchBudgetOverride != null) budget = reSearchBudgetOverride;
         List<Stop> result = timedRoute(plan, startTime, budget).route();
         if (result != null) {
             plan.setRoute(new ArrayList<>(result));
@@ -547,7 +574,7 @@ public class BrainCore {
             // Plan again BEFORE handing out the next stop, otherwise that stop would already be on its way.
             if (!routeFits(plan)) {
                 weightReplans++;
-                replan(plan, now);
+                replan(plan, now, DEPARTURE_REPLAN_SECONDS);   // the car is ready to leave: keep it short
             }
         }
 
