@@ -19,7 +19,7 @@ import dispatcher.sim.traffic.Passenger;
 import dispatcher.timing.RunClock;
 
 public class Main {
-    // Takes in args [scenario file .json  OR  building: SMALL | MEDIUM | TOWER] [dispatcher: MCTS | LOOK] [fast]
+    // Takes in args [scenario file .json  OR  building: SMALL | MEDIUM | TOWER | a template in buildings/ | 30x3] [dispatcher: MCTS | LOOK] [fast]
     //   java -jar app.jar scenarios\demo-tower.json LOOK   -> the file sets building, length and passengers
     //   java -jar app.jar TOWER                             -> the built-in demo list for that building
     //   ... fast   -> no typing (p / c commands off), and the run ends as soon as the last passenger has arrived
@@ -130,14 +130,14 @@ public class Main {
 
     // The keyboard while the scenario runs. Only these answers go to the console; everything else is in run-log.txt.
     //   p FROM TO   send a passenger in (their trip is in the log under their label, M1, M2, ...)
-    //   c A1        step into car A1: show its inside panel, and again every time it gets a new stop
+    //   c A         step into car A: show its inside panel, and again every time it gets a new stop
     //   c           step out (stop showing)
     private static void startConsole(LiveSystem live, int lengthMinutes, PrintStream console) {
         int floors = live.floors();
         console.println("Running for " + lengthMinutes + " min. The log is run-log.txt. Commands:");
         console.println("  p FROM TO [KG]   add a passenger (floors 1-" + floors + ", 80 kg unless given), e.g. p 5 "
                 + Math.min(floors, 30) + "   or   p 1 9 450");
-        console.println("  c CAR       watch a car's inside panel, e.g. c A1   (c alone stops)");
+        console.println("  c CAR       watch a car's inside panel, e.g. c A   (c alone stops)");
 
         Thread reader = new Thread(() -> {
             Scanner in = new Scanner(System.in);

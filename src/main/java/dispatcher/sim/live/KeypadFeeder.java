@@ -32,6 +32,7 @@ public class KeypadFeeder {
     private final CarLoads carLoads;                               // who is in which car and their kg (null: no weights)
     private final AtomicInteger steppedOut = new AtomicInteger();  // parties that stepped out because of an overload
 
+    private final Building building;
     private final Map<Integer, Keypad> keypads = new HashMap<>();
     private final List<Passenger> passengers;   // sorted by time
     private final int nFloors;
@@ -52,25 +53,22 @@ public class KeypadFeeder {
 
     // brainUrl: the first sector's brain; in the tower sector s listens on that port + s.
     // doorBoard: the same board the elevators announce their door openings to.
-    public KeypadFeeder(int nFloors, String brainUrl, List<Passenger> passengers, DoorBoard doorBoard) {
-        this(nFloors, brainUrl, passengers, doorBoard, null);
+    public KeypadFeeder(Building building, String brainUrl, List<Passenger> passengers, DoorBoard doorBoard) {
+        this(building, brainUrl, passengers, doorBoard, null);
     }
 
     // carLoads: the same object the elevators use as their LoadSensor (null: weights aren't simulated).
     // Without it the elevators would never close on anyone, so never pass one the elevators don't share.
-    public KeypadFeeder(int nFloors, String brainUrl, List<Passenger> passengers, DoorBoard doorBoard, CarLoads carLoads) {
+    public KeypadFeeder(Building building, String brainUrl, List<Passenger> passengers, DoorBoard doorBoard,
+                        CarLoads carLoads) {
+        this.building = building;
+        int nFloors = building.floors();
         this.carLoads = carLoads;
         this.doorBoard = doorBoard;
-        // The elevator groups (sectors): a small or medium building is one group over all its floors
+        // The elevator groups are the building's sectors (one group over all floors in a one-sector building)
         List<Keypad.Group> allGroups = new ArrayList<>();
-        if (nFloors == Building.TOWER.floors()) {
-            for (int s = 0; s < Building.TOWER.sectorCount(); s++) {
-                int min = Building.TOWER.sectorMin(s);
-                int max = min + Building.TOWER.sectorFloors(s) - 1;
-                allGroups.add(new Keypad.Group(min, max, Building.sectorUrl(brainUrl, s)));
-            }
-        } else {
-            allGroups.add(new Keypad.Group(1, nFloors, brainUrl));
+        for (int s = 0; s < building.sectorCount(); s++) {
+            allGroups.add(new Keypad.Group(building.sectorMin(s), building.sectorMax(s), Building.sectorUrl(brainUrl, s)));
         }
         // Each keypad is wired to the groups that stop on its floor (two on a shared floor like 40)
         for (int floor = 1; floor <= nFloors; floor++) {
@@ -161,7 +159,7 @@ public class KeypadFeeder {
             while (true) {
                 // the passenger knows where they are going: they type their destination if this floor's
                 // cars reach it, otherwise the transfer floor on the way (e.g. 5 -> 90 types 40, then 80, then 90)
-                int hop = Building.nextHop(nFloors, at, p.getToFloor());
+                int hop = building.nextHop(at, p.getToFloor());
 
                 // press the keypad on the floor we are standing on (one person at a time per keypad)
                 Keypad keypad = keypads.get(at);
@@ -285,6 +283,6 @@ public class KeypadFeeder {
             new Passenger(1, 2, 6, 0.0, 80.0),   // at 0 s
             new Passenger(1, 5, 1, 0.1, 80.0),   // at 6 s
             new Passenger(1, 3, 9, 0.2, 80.0));  // at 12 s
-        new KeypadFeeder(10, "http://localhost:8080", ps, new DoorBoard()).run();
+        new KeypadFeeder(Building.custom(10, 2), "http://localhost:8080", ps, new DoorBoard()).run();
     }
 }

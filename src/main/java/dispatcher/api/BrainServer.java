@@ -6,8 +6,11 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -16,47 +19,91 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
+import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
-import dispatcher.api.dto.AssignmentResponse;
+import dispatcher.api.dto.ElevatorEvent;
+import dispatcher.api.dto.NewRequest;
 import dispatcher.api.dto.NextDestinationResponse;
-import dispatcher.api.dto.PassengerRequest;
+import dispatcher.api.dto.RequestStatus;
+import dispatcher.building.Building;
 import dispatcher.dispatch.brain.BrainCore;
+import dispatcher.dispatch.eval.LoadModel;
 import dispatcher.dispatch.eval.PlanEvaluation;
 import dispatcher.dispatch.eval.Request;
 
+/**
+ * One central (one brain). Users talk to it with the group's REST contract (paths and ports in Endpoints):
+ *   POST /requests {startFloor, destinationFloor}   -> {requestId, status, elevator}
+ *   GET  /requests/{id}, GET /requests, GET /config, GET /elevators
+ *   POST /events (from elevators), POST /reset (from the evaluation)
+ * Our elevators ask it where to go next with GET /elevators/{id}/next-destination (long polling).
+ * Floors on the wire count from 0; inside the brain from 1 (see Endpoints.toWire / fromWire).
+ * A building with several sectors has one of these per sector: its floors are then the sector's own.
+ */
 public class BrainServer {
+    private static final int RECENT_EVENTS = 1000;
+
     private final HttpServer server;
     private final ExecutorService executor;
-    private final BrainCore brain;
-    private final Gson gson = new Gson();
+    private final Gson gson = new GsonBuilder().serializeNulls().create();   // the contract shows "elevator": null
     private final long startNanos = System.nanoTime();
     private long pollTimeoutMs = 25_000;
     private final int nFloors;
     private final int nCars;
-    private final String carSuffix;
+    private final int firstCar;
     private PrintWriter eventLog = null;   // null = no log
 
+    // Everything below is guarded by `lock` (the brain itself is replaced by a reset, so it can't be the lock)
+    private final Object lock = new Object();
+    private BrainCore brain;
+    private boolean directional = false;
+    private LoadModel loadModel = null;            // null: the brain's own default
+    private Set<Integer> lobbyFloors = null;       // null: none
+    private final Map<String, RequestStatus> requests = new LinkedHashMap<>();   // public id -> state
+    private final Set<String> resetPending = new HashSet<>();      // cars that haven't been told about a reset yet
+    private final Deque<ElevatorEvent> recentEvents = new ArrayDeque<>();
+    private AssignmentSender push = null;          // null: our own elevators pull; otherwise push mode (see setPush)
+
     public BrainServer(int port, int nFloors, int nCars) throws IOException {
-        this(port, nFloors, nCars, "");
+        this(port, nFloors, nCars, 0);
     }
 
-    // carSuffix names the cars: "2" gives A2, B2, ... (one server per sector)
-    public BrainServer(int port, int nFloors, int nCars, String carSuffix) throws IOException {
+    // firstCar: how many cars of the building come before this server's, so its cars are named after them
+    // (one server per sector: 0 gives A, B, ...; 4 gives E, F, ...)
+    public BrainServer(int port, int nFloors, int nCars, int firstCar) throws IOException {
         this.nFloors = nFloors;
         this.nCars = nCars;
-        this.carSuffix = carSuffix;
-        brain = new BrainCore(nFloors, nCars, carSuffix);
+        this.firstCar = firstCar;
+        brain = newBrain();
         server = HttpServer.create(new InetSocketAddress(port), 0);
-        server.createContext("/api/requests", this::handleRequest);
-        server.createContext("/api/elevators/", this::handleElevator);
+        server.createContext(Endpoints.REQUESTS, this::handleRequests);
+        server.createContext(Endpoints.CONFIG, this::handleConfig);
+        server.createContext(Endpoints.RESET, this::handleReset);
+        server.createContext(Endpoints.EVENTS, this::handleEvents);
+        server.createContext(Endpoints.ELEVATORS, this::handleElevator);
 
         // One thread per open request, so a waiting elevator never blocks a keypad request.
-        // synchronized stays pinned to its carrier thread.
         executor = Executors.newCachedThreadPool();
         server.setExecutor(executor);
+    }
+
+    // A fresh brain with the settings chosen so far
+    private BrainCore newBrain() {
+        BrainCore b = new BrainCore(nFloors, nCars, firstCar);
+        b.setDirectionalSearch(directional);
+        if (loadModel != null) b.setLoadModel(loadModel);
+        if (lobbyFloors != null) b.setLobbyFloors(lobbyFloors);
+        return b;
+    }
+
+    private String carName(int i) {
+        return String.valueOf((char) ('A' + firstCar + i));
     }
 
     public void start() { server.start(); }
@@ -64,7 +111,7 @@ public class BrainServer {
     public void stop() {
         server.stop(0);
         executor.shutdownNow();
-        synchronized (brain) {
+        synchronized (lock) {
             if (eventLog != null) eventLog.close();
         }
     }
@@ -80,21 +127,22 @@ public class BrainServer {
 
     // true: plan each elevator's stops with DirectionalSearch (LOOK-like); false: tree search
     public void setDirectionalSearch(boolean directional) {
-        synchronized (brain) {
+        synchronized (lock) {
+            this.directional = directional;
             brain.setDirectionalSearch(directional);
         }
     }
 
     // Write every request and every handed-out destination as one JSON line to this file
     public void setEventLog(Path file) throws IOException {
-        synchronized (brain) {
+        synchronized (lock) {
             eventLog = new PrintWriter(Files.newBufferedWriter(file, StandardCharsets.UTF_8));
         }
     }
 
     // A copy of the brain's waits and journeys so far (safe to read while elevators run)
     public PlanEvaluation results() {
-        synchronized (brain) {
+        synchronized (lock) {
             PlanEvaluation r = brain.result();
             return new PlanEvaluation(new HashMap<>(r.getPickupWaits()), new HashMap<>(r.getDeliveryWaits()));
         }
@@ -104,9 +152,9 @@ public class BrainServer {
     // finished its last stop (doors closed) and asked again with an empty route.
     // Use it once no more requests can arrive: then "all idle" means everyone has been served.
     public boolean allIdle() {
-        synchronized (brain) {
+        synchronized (lock) {
             for (int i = 0; i < nCars; i++) {
-                if (!brain.getCar((char) ('A' + i) + carSuffix).isIdle()) return false;
+                if (!brain.getCar(carName(i)).isIdle()) return false;
             }
             return true;
         }
@@ -114,141 +162,440 @@ public class BrainServer {
 
     public void setPollTimeoutMs(long ms) { this.pollTimeoutMs = ms; }
 
+    // The capacity rule every plan respects (default: LoadModel.DEFAULT, 3 parties). Set it before the first request.
+    public void setLoadModel(LoadModel loadModel) {
+        synchronized (lock) {
+            this.loadModel = loadModel;
+            brain.setLoadModel(loadModel);
+        }
+    }
+
     // Floors with a booked queue, in this brain's own floor numbers (see Capacity.boardersAt). Default: none.
     public void setLobbyFloors(Set<Integer> lobbyFloors) {
-        synchronized (brain) {
+        synchronized (lock) {
+            this.lobbyFloors = Set.copyOf(lobbyFloors);
             brain.setLobbyFloors(lobbyFloors);
+        }
+    }
+
+    // Push mode, for elevators that serve HTTP themselves and order their own stops (the group's elevator-control):
+    // every new request is POSTed to its car as /assignments (car A on portOfA, B on portOfA + 1, ...), the cars'
+    // events tell the brain where they are and who got in and out, and a reset is passed on to them.
+    // Call before start().
+    public void setPush(String elevatorHost, int portOfA) {
+        synchronized (lock) {
+            push = new AssignmentSender(elevatorHost, portOfA, this::assignmentFailed);
+        }
+    }
+
+    // A car never took its assignment: the brain forgets the request, so the car's seat isn't held for ever
+    private void assignmentFailed(AssignmentSender.Assignment a) {
+        synchronized (lock) {
+            RequestStatus known = requests.get(a.requestId());
+            if (known == null || !a.elevator().equals(known.elevator())) return;   // gone since (a reset)
+            brain.abandon(a.elevator(), brainId(a.requestId()), now());
+        }
+    }
+
+    // The last events elevators reported to this central (newest last), for tests and tools
+    public List<ElevatorEvent> recentEvents() {
+        synchronized (lock) {
+            return new ArrayList<>(recentEvents);
         }
     }
 
     // ---------- HTTP handlers ----------
 
-    private void handleRequest(HttpExchange exchange) throws IOException {
-        if (!exchange.getRequestMethod().equals("POST")) {
-            sendJson(exchange, 405, "{\"error\":\"POST only\"}");
+    // /requests (POST: a new request, GET: all of them) and /requests/{id} (GET: one)
+    private void handleRequests(HttpExchange exchange) throws IOException {
+        String path = exchange.getRequestURI().getPath();
+        String method = exchange.getRequestMethod();
+
+        if (path.equals(Endpoints.REQUESTS)) {
+            if (method.equals("POST")) {
+                newRequest(exchange);
+            } else if (method.equals("GET")) {
+                List<RequestStatus> all;
+                synchronized (lock) {
+                    all = new ArrayList<>(requests.values());
+                }
+                sendJson(exchange, 200, gson.toJson(all));
+            } else {
+                sendJson(exchange, 405, "{\"error\":\"POST or GET only\"}");
+            }
             return;
         }
-        PassengerRequest req;
+
+        String id = Endpoints.requestIdOf(path);
+        if (id == null) {
+            notFound(exchange);
+        } else if (!method.equals("GET")) {
+            sendJson(exchange, 405, "{\"error\":\"GET only\"}");
+        } else {
+            RequestStatus status;
+            synchronized (lock) {
+                status = requests.get(id);
+            }
+            if (status == null) notFound(exchange);   // an id nobody got, a text, a huge number: all 404
+            else sendJson(exchange, 200, gson.toJson(status));
+        }
+    }
+
+    private void newRequest(HttpExchange exchange) throws IOException {
+        NewRequest req;
         try {
-            req = gson.fromJson(readBody(exchange), PassengerRequest.class);
+            req = gson.fromJson(readBody(exchange), NewRequest.class);
         } catch (JsonParseException e) {
-            sendJson(exchange, 400, "{\"error\":\"body is not valid JSON\"}");
+            sendJson(exchange, 400, error("body is not valid JSON"));
             return;
         }
         String problem = validate(req);
         if (problem != null) {
-            sendJson(exchange, 400, gson.toJson(Map.of("error", problem)));
+            sendJson(exchange, 400, error(problem));
             return;
         }
+        int from = Endpoints.fromWire(req.startFloor());
+        int to = Endpoints.fromWire(req.destinationFloor());
 
-        BrainCore.Ack ack;
-        synchronized (brain) {
+        RequestStatus status;
+        synchronized (lock) {
             double t = now();
-            ack = brain.submit(req.getFromFloor(), req.getToFloor(), t, null);
-            logEvent(t, "request", Map.of(
-                    "requestId", ack.requestId(), "from", req.getFromFloor(),
-                    "to", req.getToFloor(), "elevator", ack.elevatorId()));
-            brain.notifyAll();
+            BrainCore.Ack ack = brain.submit(from, to, t, null);
+            status = new RequestStatus(publicId(ack.requestId()), RequestStatus.ASSIGNED, ack.elevatorId());
+            requests.put(status.requestId(), status);
+            if (push != null) {
+                push.send(new AssignmentSender.Assignment(ack.elevatorId(), status.requestId(),
+                        req.startFloor(), req.destinationFloor()));
+            }
+            logEvent(t, "request", Map.of("requestId", status.requestId(), "from", from, "to", to,
+                    "elevator", ack.elevatorId()));
+            lock.notifyAll();
         }
-        AssignmentResponse assignment = new AssignmentResponse(ack.elevatorId(), ack.requestId());
-        sendJson(exchange, 200, gson.toJson(assignment));
+        sendJson(exchange, 200, gson.toJson(status));
     }
 
+    // GET /config: the building this central serves, and the course's limits
+    private void handleConfig(HttpExchange exchange) throws IOException {
+        if (!exchange.getRequestURI().getPath().equals(Endpoints.CONFIG)) {
+            notFound(exchange);
+            return;
+        }
+        if (!exchange.getRequestMethod().equals("GET")) {
+            sendJson(exchange, 405, "{\"error\":\"GET only\"}");
+            return;
+        }
+        Map<String, Object> config = new LinkedHashMap<>();
+        config.put("floors", nFloors);
+        config.put("elevators", nCars);
+        config.put("minFloors", Building.MIN_FLOORS);
+        config.put("maxFloors", Building.MAX_FLOORS);
+        config.put("minElevators", Building.MIN_CARS);
+        config.put("maxElevators", Building.MAX_CARS);
+        sendJson(exchange, 200, gson.toJson(config));
+    }
+
+    // POST /reset: everything from the start, so the next scenario begins clean (contract section 7).
+    // Requests are forgotten and numbered from 1 again; the brain starts afresh with every car idle on the ground
+    // floor. Our elevators learn about it at their next call (the answer carries "reset"), because they pull.
+    private void handleReset(HttpExchange exchange) throws IOException {
+        if (!exchange.getRequestURI().getPath().equals(Endpoints.RESET)) {
+            notFound(exchange);
+            return;
+        }
+        if (!exchange.getRequestMethod().equals("POST")) {
+            sendJson(exchange, 405, "{\"error\":\"POST only\"}");
+            return;
+        }
+        // push mode: the elevators are told first, as the contract says, so they forget the old ids
+        List<String> notReset = List.of();
+        AssignmentSender pusher;
+        synchronized (lock) {
+            pusher = push;
+        }
+        if (pusher != null) {
+            pusher.clear();
+            List<String> cars = new ArrayList<>();
+            for (int i = 0; i < nCars; i++) cars.add(carName(i));
+            notReset = pusher.resetElevators(cars);
+        }
+        synchronized (lock) {
+            brain = newBrain();
+            requests.clear();
+            recentEvents.clear();
+            resetPending.clear();
+            if (pusher == null) {
+                for (int i = 0; i < nCars; i++) resetPending.add(carName(i));
+            }
+            logEvent(now(), "reset", Map.of());
+            lock.notifyAll();   // cars waiting for work hear about it at once
+        }
+        if (notReset.isEmpty()) {
+            sendJson(exchange, 200, "{\"status\":\"RESET_SUCCESS\"}");
+        } else {   // the central starts over anyway; the contract wants the failures named
+            sendJson(exchange, 503, error("Elevators not reset: " + String.join(", ", notReset)));
+        }
+    }
+
+    // POST /events from an elevator (contract section 6). Our brain plans by its own model and doesn't need them;
+    // they are checked as the contract says, and kept so tools can look at them.
+    private void handleEvents(HttpExchange exchange) throws IOException {
+        if (!exchange.getRequestURI().getPath().equals(Endpoints.EVENTS)) {
+            notFound(exchange);
+            return;
+        }
+        if (!exchange.getRequestMethod().equals("POST")) {
+            sendJson(exchange, 405, "{\"error\":\"POST only\"}");
+            return;
+        }
+        JsonObject body;
+        try {
+            JsonElement parsed = JsonParser.parseString(readBody(exchange));
+            if (!parsed.isJsonObject()) throw new JsonParseException("not an object");
+            body = parsed.getAsJsonObject();
+        } catch (JsonParseException e) {
+            sendJson(exchange, 400, error("body is not valid JSON"));
+            return;
+        }
+        String elevator = text(body, "elevator");
+        String event = text(body, "event");
+        String requestId = text(body, "requestId");
+        Integer floor = whole(body, "floor");
+        Long timeMs = wholeLong(body, "timeMs");
+
+        synchronized (lock) {
+            String problem = checkEvent(elevator, event, requestId, floor);
+            if (problem != null) {
+                sendJson(exchange, 400, error(problem));
+                return;
+            }
+            ElevatorEvent e = new ElevatorEvent(elevator, event, requestId, floor, timeMs == null ? 0 : timeMs);
+            recentEvents.addLast(e);
+            if (recentEvents.size() > RECENT_EVENTS) recentEvents.removeFirst();
+            if (push != null) {   // push mode: the events are the brain's only news about the car
+                brain.reported(elevator, requestId == null ? null : brainId(requestId),
+                        ElevatorEvent.PICKED_UP.equals(event), Endpoints.fromWire(floor), now());
+            }
+        }
+        exchange.sendResponseHeaders(200, -1);   // "200 with an empty body"
+        exchange.close();
+    }
+
+    // Contract section 6: why an event is refused, or null. Call while holding the lock.
+    private String checkEvent(String elevator, String event, String requestId, Integer floor) {
+        if (elevator == null || !brain.hasElevator(elevator)) return "Unknown elevator.";
+        boolean pickedUp = ElevatorEvent.PICKED_UP.equals(event);
+        boolean droppedOff = ElevatorEvent.DROPPED_OFF.equals(event);
+        if (!pickedUp && !droppedOff && !ElevatorEvent.IDLE.equals(event)) return "Unknown event.";
+        if (floor == null || floor < 0 || floor >= nFloors) return "floor is missing or does not exist.";
+        if (!pickedUp && !droppedOff) return null;   // IDLE needs no request
+        if (requestId == null) return "requestId is missing.";
+        RequestStatus known = requests.get(requestId);
+        if (known == null) return "Unknown request.";
+        if (!elevator.equals(known.elevator())) {
+            return "Request " + requestId + " is not assigned to elevator " + elevator + ".";
+        }
+        return null;
+    }
+
+    // /elevators (GET: what the central knows about every car) and /elevators/{id}/next-destination (ours)
     private void handleElevator(HttpExchange exchange) throws IOException {
         if (!exchange.getRequestMethod().equals("GET")) {
             sendJson(exchange, 405, "{\"error\":\"GET only\"}");
             return;
         }
-
         String path = exchange.getRequestURI().getPath();
-        String[] parts = path.split("/");
-
-        if (parts.length != 5 || !parts[4].equals("next-destination")) {
-            try (exchange) {
-                exchange.sendResponseHeaders(404, -1);
-            }
+        if (path.equals(Endpoints.ELEVATORS)) {
+            sendJson(exchange, 200, gson.toJson(elevatorList()));
             return;
         }
-        String elevatorId = parts[3];
+        nextDestination(exchange, Endpoints.elevatorOfNextDestination(path));
+    }
 
-        if(!brain.hasElevator(elevatorId)) {
-            try (exchange) {
-                exchange.sendResponseHeaders(404, -1);
+    // Contract section 7: floor is the floor the central last sent the car to (a prediction, not a measurement),
+    // passengers are the parties booked on the car and not delivered yet
+    private List<Map<String, Object>> elevatorList() {
+        List<Map<String, Object>> list = new ArrayList<>();
+        synchronized (lock) {
+            int capacity = brain.requestCap();
+            for (BrainCore.CarSummary c : brain.carSummaries()) {
+                String direction = "IDLE";
+                if (!c.idle() && c.nextFloor() != null && c.nextFloor() != c.floor()) {
+                    direction = c.nextFloor() > c.floor() ? "UP" : "DOWN";
+                }
+                Map<String, Object> car = new LinkedHashMap<>();
+                car.put("id", c.id());
+                car.put("floor", Endpoints.toWire(c.floor()));
+                car.put("direction", direction);
+                car.put("status", c.idle() ? "IDLE" : "MOVING");
+                car.put("passengers", c.booked());
+                car.put("capacity", capacity);
+                car.put("free", Math.max(0, capacity - c.booked()));
+                list.add(car);
             }
+        }
+        return list;
+    }
+
+    private void nextDestination(HttpExchange exchange, String elevatorId) throws IOException {
+        if (elevatorId == null) {
+            notFound(exchange);
             return;
+        }
+        synchronized (lock) {
+            if (!brain.hasElevator(elevatorId)) {
+                notFound(exchange);
+                return;
+            }
         }
 
         // The car's weight as its doors closed (optional), and the overload peak (only after an overload)
         Double loadKg, peakKg;
+        long wait = pollTimeoutMs;   // how long this call may be held when there is nothing to do
         try {
             Map<String, String> query = queryOf(exchange);
             loadKg = number(query.get("loadKg"));
             peakKg = number(query.get("peakKg"));
+            Double waitMs = number(query.get("waitMs"));   // optional: a shorter wait (0: answer at once)
+            if (waitMs != null) {
+                if (waitMs < 0) throw new NumberFormatException("negative wait");
+                wait = Math.min(pollTimeoutMs, waitMs.longValue());
+            }
         } catch (NumberFormatException e) {
-            sendJson(exchange, 400, "{\"error\":\"loadKg and peakKg must be numbers\"}");
+            sendJson(exchange, 400, error("loadKg, peakKg and waitMs must be numbers (waitMs not negative)"));
             return;
         }
         if ((loadKg != null && loadKg < 0) || (peakKg != null && (loadKg == null || peakKg < loadKg))) {
-            sendJson(exchange, 400, "{\"error\":\"need loadKg >= 0, and peakKg only with loadKg and not below it\"}");
+            sendJson(exchange, 400, error("need loadKg >= 0, and peakKg only with loadKg and not below it"));
             return;
         }
 
         // Long polling: if there is no stop yet, hold the request open until a keypad
-        // request wakes us (notifyAll in handleRequest) or the timeout passes.
-        Integer nextFloor;
-        List<String> boarding = null;   // who the brain lets on at that stop
-        synchronized (brain) {
-            long deadline = System.currentTimeMillis() + pollTimeoutMs;
-            if (loadKg != null) {
-                Map<String, Object> fields = new LinkedHashMap<>();
-                fields.put("elevator", elevatorId);
-                fields.put("loadKg", loadKg);
-                if (peakKg != null) fields.put("peakKg", peakKg);
-                logEvent(now(), "reading", fields);
-            }
-            // the reading is given once; the calls while waiting carry none
-            nextFloor = brain.nextDestination(elevatorId, now(), loadKg, peakKg);
-            while (nextFloor == null) {
-                long left = deadline - System.currentTimeMillis();
-                if (left <= 0) break;                 // timed out: answer 204, the elevator asks again
-                try {
-                    brain.wait(left);                 // releases the lock while sleeping
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    break;
+        // request wakes us (notifyAll in newRequest) or the timeout passes.
+        boolean resetNow = false;
+        Integer nextFloor = null;
+        List<String> boarding = null;    // who the brain lets on at that stop (public ids)
+        List<String> alighting = null;   // who gets off there
+        synchronized (lock) {
+            long deadline = System.currentTimeMillis() + wait;
+            if (resetPending.remove(elevatorId)) {
+                resetNow = true;   // the central was reset since this car last called: tell it first
+            } else {
+                if (loadKg != null) {
+                    Map<String, Object> fields = new LinkedHashMap<>();
+                    fields.put("elevator", elevatorId);
+                    fields.put("loadKg", loadKg);
+                    if (peakKg != null) fields.put("peakKg", peakKg);
+                    logEvent(now(), "reading", fields);
                 }
-                nextFloor = brain.nextDestination(elevatorId, now());
-            }
-            if (nextFloor != null) {
-                boarding = new ArrayList<>();
-                for (Request r : brain.lastStop(elevatorId).getBoarding()) boarding.add(r.getRequestId());
-                logEvent(now(), "next-destination", Map.of("elevator", elevatorId, "floor", nextFloor,
-                        "boarding", boarding));
+                // the reading is given once; the calls while waiting carry none
+                nextFloor = brain.nextDestination(elevatorId, now(), loadKg, peakKg);
+                while (nextFloor == null) {
+                    long left = deadline - System.currentTimeMillis();
+                    if (left <= 0) break;                 // timed out: answer 204, the elevator asks again
+                    try {
+                        lock.wait(left);                  // releases the lock while sleeping
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                    if (resetPending.remove(elevatorId)) {   // a reset while this car waited
+                        resetNow = true;
+                        break;
+                    }
+                    nextFloor = brain.nextDestination(elevatorId, now());
+                }
+                if (nextFloor != null && !resetNow) {
+                    boarding = new ArrayList<>();
+                    alighting = new ArrayList<>();
+                    for (Request r : brain.lastStop(elevatorId).getBoarding()) boarding.add(publicId(r.getRequestId()));
+                    for (Request r : brain.lastStop(elevatorId).getAlighting()) alighting.add(publicId(r.getRequestId()));
+                    logEvent(now(), "next-destination", Map.of("elevator", elevatorId, "floor", nextFloor,
+                            "boarding", boarding, "alighting", alighting));
+                }
             }
         }
 
-        if (nextFloor == null) {
+        if (resetNow) {
+            sendJson(exchange, 200, gson.toJson(NextDestinationResponse.resetOrder()));
+        } else if (nextFloor == null) {
             try (exchange) {
                 exchange.sendResponseHeaders(204, -1);
             }
         } else {
-            sendJson(exchange, 200, gson.toJson(new NextDestinationResponse(nextFloor, boarding)));
+            sendJson(exchange, 200, gson.toJson(new NextDestinationResponse(
+                    Endpoints.toWire(nextFloor), boarding, alighting, false)));
         }
-
     }
 
-    // Returns what is wrong with a request, or null if the brain can accept it
-    private String validate(PassengerRequest req) {
+    // Returns what is wrong with a request (in the contract's words), or null if the brain can accept it.
+    // Floors are the wire's: 0 .. nFloors-1.
+    private String validate(NewRequest req) {
         if (req == null) return "empty request";
-        int from = req.getFromFloor();
-        int to = req.getToFloor();
-        if (from < 1 || from > nFloors) return "fromFloor must be between 1 and " + nFloors;
-        if (to < 1 || to > nFloors)     return "toFloor must be between 1 and " + nFloors;
-        if (from == to)                 return "fromFloor and toFloor must differ";
+        if (req.startFloor() == null) return "startFloor is missing.";
+        if (req.destinationFloor() == null) return "destinationFloor is missing.";
+        int from = req.startFloor();
+        int to = req.destinationFloor();
+        if (from < 0 || from >= nFloors) return "Floor " + from + " does not exist.";
+        if (to < 0 || to >= nFloors)     return "Floor " + to + " does not exist.";
+        if (from == to)                  return "Start and destination floors must be different.";
         return null;
     }
 
     // --- plumbing ---
+
+    // The brain numbers its requests "r-00012"; the world sees plain "12" (the contract: a text, never parsed)
+    private static String publicId(String brainId) {
+        int dash = brainId.lastIndexOf('-');
+        String digits = dash < 0 ? brainId : brainId.substring(dash + 1);
+        try {
+            return String.valueOf(Long.parseLong(digits));
+        } catch (NumberFormatException e) {
+            return brainId;
+        }
+    }
+
+    // The other way: "12" -> "r-00012" (the brain's own id); anything that isn't a number stays as it is
+    private static String brainId(String publicId) {
+        try {
+            return String.format("r-%05d", Long.parseLong(publicId));
+        } catch (NumberFormatException e) {
+            return publicId;
+        }
+    }
+
+    // A text field of a JSON object, or null if it is missing, null or not a text
+    private static String text(JsonObject o, String name) {
+        JsonElement e = o.get(name);
+        if (e == null || !e.isJsonPrimitive() || !e.getAsJsonPrimitive().isString()) return null;
+        return e.getAsString();
+    }
+
+    // A whole-number field, or null if it is missing or not a whole number (or too big for an int)
+    private static Integer whole(JsonObject o, String name) {
+        Long value = wholeLong(o, name);
+        return (value == null || value < Integer.MIN_VALUE || value > Integer.MAX_VALUE) ? null : value.intValue();
+    }
+
+    // The same for milliseconds since 1970, which need a long
+    private static Long wholeLong(JsonObject o, String name) {
+        JsonElement e = o.get(name);
+        if (e == null || !e.isJsonPrimitive() || !e.getAsJsonPrimitive().isNumber()) return null;
+        try {
+            return e.getAsBigDecimal().longValueExact();
+        } catch (ArithmeticException ex) {
+            return null;
+        }
+    }
+
+    private String error(String message) {
+        return gson.toJson(Map.of("error", message));
+    }
+
+    private void notFound(HttpExchange exchange) throws IOException {
+        try (exchange) {
+            exchange.sendResponseHeaders(404, -1);
+        }
+    }
 
     // "loadKg=412.5&peakKg=700" -> {loadKg=412.5, peakKg=700}; no query -> empty
     private static Map<String, String> queryOf(HttpExchange exchange) {
@@ -270,7 +617,7 @@ public class BrainServer {
         return v;
     }
 
-    // Call only while holding the brain lock (keeps lines in order)
+    // Call only while holding the lock (keeps lines in order)
     private void logEvent(double t, String type, Map<String, Object> fields) {
         if (eventLog == null) return;
         Map<String, Object> line = new LinkedHashMap<>();

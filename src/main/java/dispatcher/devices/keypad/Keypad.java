@@ -19,7 +19,9 @@ public class Keypad {
     private final int keypadFloor;
     private final List<Group> groups;
     private final Map<String, BrainApiClient> clients = new HashMap<>();
-    private String screen;
+    private volatile String screen;     // read by a GUI while a press is waiting on another thread
+    private long pollIntervalMs = 2_000;
+    private long maxWaitMs = 10 * 60_000;
 
     // What the last accepted press sent (null if the last press was rejected or failed)
     private String lastRequestId;
@@ -53,9 +55,18 @@ public class Keypad {
                 AssignmentResponse response;
                 try {
                     response = client.submitRequest(request);
-                    setScreen("Submitted! Await elevator: " + response.elevatorID());
-                    lastRequestId = response.requestId();
-                    lastElevatorId = response.elevatorID();
+                    if (response.elevatorID() == null) {
+                        // every elevator is full: the central queued the request, we ask again with its id
+                        setScreen("Waiting for an elevator...");
+                        response = waitForElevator(client, response.requestId());
+                    }
+                    if (response == null) {
+                        setScreen("Request lost: please press again");
+                    } else {
+                        setScreen("Submitted! Await elevator: " + response.elevatorID());
+                        lastRequestId = response.requestId();
+                        lastElevatorId = response.elevatorID();
+                    }
                 } catch (IOException e) {
                     setScreen("Brain unavailable");
                 } catch (InterruptedException e) {
@@ -64,6 +75,26 @@ public class Keypad {
                 }
             }
         }
+    }
+
+    // Asks the central about a queued request every pollIntervalMs until an elevator is named.
+    // null: the central doesn't know the request any more, or it took longer than maxWaitMs
+    private AssignmentResponse waitForElevator(BrainApiClient client, String requestId)
+            throws IOException, InterruptedException {
+        long deadline = System.currentTimeMillis() + maxWaitMs;
+        while (System.currentTimeMillis() < deadline) {
+            Thread.sleep(pollIntervalMs);
+            AssignmentResponse now = client.requestStatus(requestId);
+            if (now == null) return null;
+            if (now.elevatorID() != null) return now;
+        }
+        return null;
+    }
+
+    // How often a queued request is asked about (the contract says every 2 s), and when to give up
+    public void setWaitPolling(long pollIntervalMs, long maxWaitMs) {
+        this.pollIntervalMs = pollIntervalMs;
+        this.maxWaitMs = maxWaitMs;
     }
 
     // The group that serves both this floor and the destination, or null if none does

@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 
 import dispatcher.api.BrainServer;
+import dispatcher.api.Endpoints;
 import dispatcher.building.Building;
 import dispatcher.devices.elevator.ElevatorController;
 import dispatcher.devices.elevator.ElevatorState;
@@ -22,19 +23,19 @@ import dispatcher.timing.RunClock;
  *
  *   LiveSystem live = LiveSystem.start(Building.SMALL, passengers, false);
  *   live.press(1, 7, 80)   -> what the floor-1 keypad shows (and that person then rides)    [blocks: HTTP]
- *   live.car("A1")         -> a snapshot of car A1: floor, next stop, doors, load            [instant]
+ *   live.car("A")          -> a snapshot of car A: floor, next stop, doors, load             [instant]
  *
  * Threads: press() waits for a brain over HTTP, so call it off the GUI's event thread (SwingWorker).
  * Everything else only reads, is safe from any thread, and is meant to be polled (e.g. a javax.swing.Timer).
  * Floors are building floor numbers (1 = ground floor) everywhere here.
  */
 public final class LiveSystem {
-    public static final int FIRST_PORT = 8080;   // sector s's brain listens on FIRST_PORT + s
+    public static final int FIRST_PORT = Endpoints.CENTRAL_PORT;   // sector s's brain listens on FIRST_PORT + s
 
     private final Building building;
     private final String mode;
     private final List<BrainServer> servers = new ArrayList<>();
-    private final Map<String, ElevatorController> cars = new LinkedHashMap<>();   // A1, B1, ..., A2, ...
+    private final Map<String, ElevatorController> cars = new LinkedHashMap<>();   // A, B, C, ... (one letter per car)
     private final CarLoads carLoads = new CarLoads();
     private final KeypadFeeder feeder;
 
@@ -42,17 +43,17 @@ public final class LiveSystem {
     // stands on before its first stop); state: IDLE, MOVING or DOORS_OPEN; loadKg and parties: who is inside.
     public record CarView(String id, int floor, int target, ElevatorState state, double loadKg, int parties) { }
 
-    private LiveSystem(Building building, List<Passenger> passengers, boolean look) throws IOException {
+    private LiveSystem(Building building, List<Passenger> passengers, boolean look, int firstPort) throws IOException {
         this.building = building;
         this.mode = look ? "LOOK" : "MCTS";
         DoorBoard doorBoard = new DoorBoard();   // elevators post their door openings here; passengers watch it
-        String url = "http://localhost:" + FIRST_PORT;
+        String url = "http://localhost:" + firstPort;
         int sectors = building.sectorCount();
         for (int s = 0; s < sectors; s++) {
-            int port = FIRST_PORT + s;
+            int port = firstPort + s;
             int sectorFloors = building.sectorFloors(s);
-            String suffix = String.valueOf(s + 1);   // sector 1 -> cars A1, B1, ...
-            BrainServer server = new BrainServer(port, sectorFloors, building.carsPerSector(), suffix);
+            int sectorCars = building.carsInSector(s);
+            BrainServer server = new BrainServer(port, sectorFloors, sectorCars, building.firstCar(s));   // cars A, B, ... across the building
             server.setDirectionalSearch(look);
             // booked lobby queues, as in the simulator (passengers get on at the visit that lets them on)
             server.setLobbyFloors(Runner.lobbyFloors(s, sectors, sectorFloors));
@@ -61,12 +62,12 @@ public final class LiveSystem {
             servers.add(server);
             int min = building.sectorMin(s);
             System.out.println(RunClock.stamp() + " Brain " + (s + 1) + " running on port " + port
-                    + " (floors " + min + "-" + (min + sectorFloors - 1) + ", " + building.carsPerSector()
+                    + " (floors " + min + "-" + (min + sectorFloors - 1) + ", " + sectorCars
                     + " elevators, " + mode + " dispatcher)");
 
-            for (int i = 0; i < building.carsPerSector(); i++) {
-                String id = (char) ('A' + i) + suffix;
-                ElevatorController car = new ElevatorController(id, sectorFloors, Building.sectorUrl(url, s), s,
+            for (int i = 0; i < sectorCars; i++) {
+                String id = building.carName(s, i);
+                ElevatorController car = new ElevatorController(id, sectorFloors, Building.sectorUrl(url, s), min - 1,
                         doorBoard, carLoads);
                 cars.put(id, car);
                 Thread t = new Thread(car, "elevator-" + id);
@@ -75,13 +76,19 @@ public final class LiveSystem {
             }
         }
         // the scenario's minute 0 is now: call runScenario() straight after start()
-        feeder = new KeypadFeeder(building.floors(), url, passengers, doorBoard, carLoads);
+        feeder = new KeypadFeeder(building, url, passengers, doorBoard, carLoads);
     }
 
     // Starts the brains and the elevators. passengers: the scenario (may be empty: only people pressed by hand).
     // look: true = LOOK-like DirectionalSearch, false = the tree search.
     public static LiveSystem start(Building building, List<Passenger> passengers, boolean look) throws IOException {
-        return new LiveSystem(building, passengers, look);
+        return new LiveSystem(building, passengers, look, FIRST_PORT);
+    }
+
+    // The same with the first brain on another port (sector s on firstPort + s): tests, or 8080 already taken
+    public static LiveSystem start(Building building, List<Passenger> passengers, boolean look, int firstPort)
+            throws IOException {
+        return new LiveSystem(building, passengers, look, firstPort);
     }
 
     // Lets the scenario's passengers ride; returns when every one of them has arrived (or given up)
@@ -95,7 +102,7 @@ public final class LiveSystem {
     public int floors() { return building.floors(); }
     public String mode() { return mode; }
 
-    // Every car id, sector by sector (A1, B1, ..., then A2, ... in the tower)
+    // Every car id, sector by sector (A, B, C, D, then E, F, G, H, ... in the tower)
     public List<String> carIds() {
         return List.copyOf(cars.keySet());
     }
@@ -104,8 +111,8 @@ public final class LiveSystem {
     public CarView car(String id) {
         ElevatorController c = cars.get(id);
         if (c == null) throw new IllegalArgumentException("no car " + id + ", cars: " + cars.keySet());
-        int sector = Integer.parseInt(id.substring(1)) - 1;
-        return new CarView(id, Building.toGlobal(c.getCurrentFloor(), sector), c.getScreen(), c.getState(),
+        int sector = building.sectorOfCar(id);
+        return new CarView(id, building.toGlobal(c.getCurrentFloor(), sector), c.getScreen(), c.getState(),
                 carLoads.loadKg(id), carLoads.parties(id));
     }
 

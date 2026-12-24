@@ -1,5 +1,10 @@
 # The other team's API draft (reference) and what we must agree on
 
+> **Superseded 2026-12-23.** The group's contract is `docs/rest-api.md` in the Elevate repository
+> (https://github.com/ChriSkentzios/Elevate/blob/main/docs/rest-api.md): paths without `/api`, `startFloor` /
+> `destinationFloor`, floors from 0, `/assignments`, `/events`, `/status`. Our side of it is `elevator-protocol.md`.
+> This file is kept only as the history of the first draft.
+
 Source: four screenshots of the "JAVANTZIDES" team's slides (in Greek), shared 2026-12-17. This is a transcription
 and translation, not the originals (add the images next to this file if you want them). Everything marked
 *(inferred)* is our reading, not something the slides say: ask them.

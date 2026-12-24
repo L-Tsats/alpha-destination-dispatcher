@@ -15,8 +15,7 @@ import dispatcher.dispatch.eval.Request;
 import dispatcher.dispatch.eval.Riders;
 import dispatcher.dispatch.eval.Status;
 import dispatcher.dispatch.eval.Stop;
-import dispatcher.timing.Dwell;
-import dispatcher.timing.TravelModel;
+import dispatcher.timing.Physics;
 
 /**
  * Exhaustive tree search over the order of a car's stops (every floor where someone gets on or off),
@@ -58,7 +57,7 @@ public class Search {
 
     public Search(int nFloors) {
         evaluator  = new Evaluator(nFloors);
-        travelTable = new TravelModel().buildTravelTable(nFloors);
+        travelTable = Physics.travelTable(nFloors);
     }
 
     public List<Stop> searchBestroute(List<Request> requests, int startFloor, double currentTime, double budgetSeconds) {
@@ -165,7 +164,7 @@ public class Search {
             double arrive = clock + travelTable[Math.abs(f - floor)];
             double sum = deliveredSum;
             for (Request r : alighting) sum += arrive - r.getArrivalTime();
-            double leave = arrive + Dwell.SECONDS;
+            double leave = arrive + Physics.dwellSeconds();
 
             // branch and bound: when even the best case for everyone left can't beat what we already have
             double bound = sum + remainingLowerBound(nextToPickup, nextOnboard, leave, f);
@@ -190,7 +189,7 @@ public class Search {
             sum += clock + travelTable[Math.abs(r.getToFloor() - floor)] - r.getArrivalTime();
         }
         for (Request r : toPickup) {
-            sum += clock + travelTable[Math.abs(r.getFromFloor() - floor)] + Dwell.SECONDS
+            sum += clock + travelTable[Math.abs(r.getFromFloor() - floor)] + Physics.dwellSeconds()
                     + travelTable[Math.abs(r.getToFloor() - r.getFromFloor())] - r.getArrivalTime();
         }
         return sum;

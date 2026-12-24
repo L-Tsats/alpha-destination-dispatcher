@@ -19,8 +19,8 @@ new Thread(() -> { try { live.runScenario(); } catch (InterruptedException e) { 
 | Call | Returns | Notes |
 |---|---|---|
 | `live.floors()` | number of floors | floors are **building floor numbers, 1 = ground floor**, everywhere |
-| `live.carIds()` | `["A1","B1", ...]` | in the tower: `A1..`, `A2..`, ... (the number is the sector) |
-| `live.car("A1")` | `CarView(id, floor, target, state, loadKg, parties)` | a snapshot: poll it |
+| `live.carIds()` | `["A","B", ...]` | one letter per car; in the tower the letters carry on across sectors (`A`-`D`, then `E`-`H`, ... up to `T`) |
+| `live.car("A")` | `CarView(id, floor, target, state, loadKg, parties)` | a snapshot: poll it |
 | `live.press(floor, to, kg)` | `KeypadFeeder.Press(label, floor, typed, screen, car, requestId)` | **blocks** (HTTP to the brain) |
 | `live.trips()` | every passenger's trip so far | for a results table |
 

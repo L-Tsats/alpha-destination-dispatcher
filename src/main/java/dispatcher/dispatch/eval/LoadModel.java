@@ -81,6 +81,9 @@ public final class LoadModel {
     }
 
     public boolean usesWeight() { return maxRequests == 0; }
+
+    // The most requests (parties) allowed in a car at once under the request rule; 0 under the weight rule
+    public int maxRequests() { return maxRequests; }
     public double ratedKg() { return ratedKg; }
     public double probability() { return probability; }
 

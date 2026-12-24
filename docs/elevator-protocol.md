@@ -1,264 +1,205 @@
-# Elevator system interoperability protocol (v0.1 draft)
+# Our central and its protocol (v0.3)
 
-See also `other-team-api-draft.md`: the other team's slides, how they differ from this, and the compromises needed.
-
-**Purpose.** What our teams must agree on so that keypads, elevators, the brain and any display or tool built by
-different teams work together. Section 4 to 6 describe exactly what our brain (`dispatcher.api.BrainServer`)
-does today. Everything marked **PROPOSED** does not exist yet. Section 11 is the list of decisions for the meeting.
+**Purpose.** What our central (`dispatcher.api.BrainServer`, started by `dispatcher.app.CentralMain`) offers, how our
+own keypads and elevators talk to it, and which mixes with the other team's programs work. The calls users, elevators
+and the evaluation make follow the group's contract, `rest-api.md` in the Elevate repository
+(https://github.com/ChriSkentzios/Elevate/blob/main/docs/rest-api.md). Every path, port and the floor conversion is in
+`dispatcher.api.Endpoints`.
 
 ---
 
-## 1. Components and who talks to whom
+## 1. Components, and the two ways an elevator gets its work
 
 ```
- Keypad (one per floor)                          Elevator (one per car)
-        │  POST /api/requests                           │  GET /api/elevators/{id}/next-destination
-        ▼                                               ▼   (repeated: "I'm ready, where next?")
-   ┌─────────────────────────── BRAIN (the only HTTP server, one per elevator group) ───────────────────────────┐
-   │ chooses the car for each passenger, plans each car's order of stops, holds idle cars' requests open        │
-   └────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+ Keypad (one per floor)         POST /requests            Evaluation (theirs)   /config /reset /requests
+        └───────────────────────────────┐                        │
+                                         ▼                        ▼
+                    ┌──────────────────── CENTRAL (ours) ────────────────────┐
+                    │ picks the car, plans the car's order of stops          │
+                    └────────────────────────────────────────────────────────┘
+      pull (default, our elevators)  ▲                          │  push (the group's elevators)
+  GET /elevators/{id}/next-destination                           ▼  POST /assignments
+        Our elevator  ── POST /events ──►  central (+ evaluation)  ◄── POST /events ──  Their elevator
 ```
-- **The brain is the only server.** Keypads and elevators are clients that start every conversation.
-- The brain never calls out: it can't push anything to a keypad or an elevator. Everything is a request from them.
-- A keypad never talks to an elevator, and elevators never talk to each other.
-- Not in the protocol (our simulator only): how passengers walk, doors, weights. Only what's in section 4.
+- **Pull (our elevators, the default).** The elevator asks the central where to go next (long polling) and does
+  exactly that. The central plans the order of stops.
+- **Push (`--assignments push`, for the group's elevators).** The central POSTs each new request to its car as a
+  pair (origin, destination); the elevator orders its own stops. The elevator's events are then the central's only
+  news about the car: where it is, who got in, who got out.
+- Both kinds of elevator report `PICKED_UP`, `DROPPED_OFF` and `IDLE` to the central and, if given, the evaluation.
 
-## 2. Deployment and configuration
+## 2. Programs, ports, configuration
 
-| Setting | Value (ours) | Who needs it |
+Each part is its own command-line program. `start-system.bat [floors] [elevators] [keypad]` starts the central and
+the elevators, each in its own window, so nobody types them by hand. The full building with sectors, weights and
+passengers in one program is `app.Main` (see `gui-handoff.md`).
+
+```
+java -cp target\alpha-destination-dispatcher-1.0-SNAPSHOT.jar dispatcher.app.CentralMain --floors 10 --elevators 3
+java -cp ... dispatcher.app.ElevatorMain --elevator A --floors 10 [--central http://localhost:8080] [--evaluation http://localhost:8070]
+java -cp ... dispatcher.app.KeypadMain --floor 0 --floors 10 [--host localhost] [--port 8080]
+java -cp ... dispatcher.app.CentralMain --floors 10 --elevators 3 --assignments push    (the group's elevators on 8081+)
+```
+
+| Thing | Port | Notes |
 |---|---|---|
-| Brain address of the first group | `http://localhost:8080` | keypads, elevators |
-| Group `s` (0-based) | port `8080 + s` | keypads, elevators |
-| Elevator ids | `A1, B1, C1, D1` (group 0), `A2 … D2` (group 1), … | elevators, brain |
+| Central | **8080** | `--port` |
+| Elevator A, B, ... T | 8081 ... 8100 | only elevators that serve HTTP (the group's). Ours don't listen at all |
+| Evaluation | 8070 | |
+| Sector `s` of a several-sector building | `--port` + `s` | ours only; on 8080 it runs into the elevator ports, so `CentralMain` warns: use `--port 8000` |
 
-- A building of up to 40 floors has **one group**: one brain, floors `1..N`.
-- The 200-floor tower has **5 groups**, one brain each, ports 8080-8084, sharing their boundary floors:
-  floors 1-40, 40-80, 80-120, 120-160, 160-200. Four cars per group.
-- Car ids are a letter per car (`A`, `B`, `C`, ...) followed by the group number starting at 1. Up to 26 cars per brain.
-- The brain must be running before keypads and elevators start (elevators retry, see 5.3).
-- No authentication or encryption: a local test network only.
+`CentralMain` options (a wrong one prints the list and exits with code 2):
+
+| Option | Meaning | Default |
+|---|---|---|
+| `--floors F --elevators K` | one sector of F floors (3-200) and K cars (2-20): the contract's building | 3, 2 |
+| `--building B` | SMALL, MEDIUM, TOWER, a template in `buildings/`, or a .json file (not with the two above) | |
+| `--port P` | the (first) central's port | 8080 |
+| `--mode MCTS\|LOOK` | the tree search, or the simple sweep | MCTS |
+| `--capacity N` | requests (passengers) in a car at once | 12 with `--floors`; with `--building` our own rule (3 parties, weights) |
+| `--lobby on\|off` | booked lobby queues | off with `--floors`, on with `--building` |
+| `--physics ours\|contract` | how long trips and stops take in the predictions. `contract` = the group's elevators: 1.9 s per floor, 3 s doors | ours |
+| `--assignments pull\|push` | how elevators get their work (section 1); push needs a one-sector building | pull |
+| `--elevator-host H --elevator-port Q` | where push sends: car A on `http://H:Q`, B on Q+1, ... | localhost, 8081 |
+
+Cars are named with one letter each, `A` to `T`, across the whole building (the tower: sector 1 has A-D, sector 2 E-H, ...).
 
 ## 3. Conventions
-
 | Topic | Rule |
 |---|---|
-| Format | JSON, UTF-8, `Content-Type: application/json` (no charset parameter; UTF-8 is the JSON default) |
-| Floors | integers, **in the numbering of the brain being talked to**, starting at 1 (see 3.1) |
-| Request id | `r-00001`, `r-00002`, ... **unique per brain only** (every brain counts from 1) |
-| Time | the brain keeps its own clock (seconds since it started). Nothing in the protocol carries timestamps. |
-| Field names | exactly as in section 4 (`elevatorID` has a capital ID, `requestId` doesn't) |
-
-### 3.1 Floor numbering in the tower
-- Each brain numbers its own floors **1..N**. Group 0: building floor = brain floor. Group `s > 0`:
-  building floor = brain floor + 40·s − 1. So building floor 40 is floor 40 for brain 0 and floor 1 for brain 1.
-- **Which brain gets a request** (made by the keypad): the brain whose floors include both the keypad's floor and
-  the destination. On a boundary floor (40, 80, 120, 160): going up uses the group above, going down the group below.
-- **A trip across groups is made hop by hop by the passenger.** If the destination isn't in the keypad's group, the
-  passenger types the group's boundary floor in that direction instead and presses again there:
-  5 → 90 is typed as 5 → 40, then 40 → 80, then 80 → 90. (A keypad that can't reach the typed floor refuses it.)
-- The brain doesn't know a passenger is transferring; each hop is an independent request.
+| Format | JSON, UTF-8, `Content-Type: application/json`; paths without `/api` |
+| **Floors on the wire** | from 0 (the ground floor) to C-1. Inside a brain from 1; only `Endpoints.toWire` / `fromWire` convert |
+| Request id | text of a plain number, `"1"`, `"2"`, ...; unique per central; never parsed |
+| Errors | `400 {"error": "<reason>"}`; unknown id or path `404`; wrong method `405` |
+| Times | events carry `timeMs` (ms since 1970). The central otherwise keeps its own clock |
 
 ## 4. Calls
 
-### 4.1 A passenger presses a keypad
+### 4.1 Requests (contract 2, 3)
 ```
-POST /api/requests
-Content-Type: application/json
+POST /requests {"startFloor": 0, "destinationFloor": 2}   200 {"requestId": "1", "status": "ASSIGNED", "elevator": "A"}
+GET  /requests/1                                          200 the same; 404 for an id nobody got, a text, a huge number
+GET  /requests                                            200 [ all of them, in order ]
+```
+`400` reasons: `Floor 9 does not exist.`, `startFloor is missing.` (or `destinationFloor`), `Start and destination
+floors must be different.`, bad JSON. The answer comes at once and the car never changes. Our central always assigns,
+so it never answers `WAITING`; **our keypad handles `WAITING`** from another central by asking `GET /requests/{id}`
+every 2 s (at most 10 minutes).
 
-{"fromFloor": 5, "toFloor": 12}
+### 4.2 The building and its cars (contract 7)
+```
+GET /config     200 {"floors": 10, "elevators": 3, "minFloors": 3, "maxFloors": 200, "minElevators": 2, "maxElevators": 20}
+GET /elevators  200 [{"id": "A", "floor": 0, "direction": "IDLE", "status": "IDLE", "passengers": 0, "capacity": 12, "free": 12}, ...]
+POST /reset     200 {"status": "RESET_SUCCESS"}      503 {"error": "Elevators not reset: B"}
+```
+- `/elevators` is what the central believes: the floor it last sent the car to (pull), or the floor of its last event
+  (push), and the requests booked on it and not delivered.
+- `/reset` forgets every request and numbers them from 1 again. Pull: our elevators hear it at their next call (or at
+  once, if waiting), forget their unsent events and go back to the ground floor. Push: the central POSTs `/reset` to
+  each elevator first; any that doesn't take it is named in a `503`, and the central starts over anyway.
+
+### 4.3 Events (contract 6)
+```
+POST /events {"elevator": "A", "event": "PICKED_UP", "requestId": "1", "floor": 0, "timeMs": 1733140000123}   200, empty body
+```
+`event`: `PICKED_UP`, `DROPPED_OFF`, or `IDLE` (all stops done; `requestId` null). `400` reasons, as in the contract:
+`Unknown elevator.`, `Unknown event.`, `floor is missing or does not exist.`, `requestId is missing.`,
+`Unknown request.`, `Request 3 is not assigned to elevator B.` In push mode the events drive the brain; in pull mode
+they are checked and kept, and the brain plans by its own model. Our elevators send them in order from a thread per
+address, retrying after 0.5, 1 and 2 s on no answer or 5xx (never on 4xx), at most 1000 waiting.
+
+### 4.4 Our elevators ask where to go next (pull)
+```
+GET /elevators/A/next-destination[?loadKg=412.5&peakKg=700.0][&waitMs=0]
 ```
 | Status | Body | Meaning |
 |---|---|---|
-| `200` | `{"elevatorID":"B1","requestId":"r-00007"}` | accepted. Show car `B1`. The choice is final. |
-| `400` | `{"error":"body is not valid JSON"}` | not JSON |
-| `400` | `{"error":"empty request"}` | empty body |
-| `400` | `{"error":"fromFloor must be between 1 and N"}` (same for `toFloor`) | out of range |
-| `400` | `{"error":"fromFloor and toFloor must differ"}` | |
-| `405` | `{"error":"POST only"}` | wrong method |
+| `200` | `{"nextFloor": 4, "boarding": ["7"], "alighting": ["3"], "reset": false}` | go to wire floor 4 and open the doors; `boarding` may get on there (on a lobby floor: whose turn it is), `alighting` get off |
+| `200` | `{..., "reset": true}` | the central was reset: forget everything, go to the ground floor, ask again |
+| `204` | none | nothing to do: ask again |
+| `404` / `405` | | unknown car or path / not GET |
 
-Notes:
-- The answer comes **immediately**. The car never changes afterwards (no re-assignment, no cancel).
-- `requestId` has no further use today: there is no way to look a request up afterwards.
-- A missing field is read as `0`, so it fails the range check with a `400`.
-- Any path starting with `/api/requests` is handled as this call.
+- **Long polling.** With nothing to do the central holds the call up to 25 s and answers as soon as there is work.
+  `waitMs` shortens that (`0`: answer at once). Our elevator asks once with `waitMs=0` right after each stop, so it
+  knows at once that it is idle (and reports `IDLE`); after that it waits normally.
+- `loadKg` / `peakKg`: the weight sensor as the doors closed, sent once (section 6). Bad values: `400`.
+- The answer is handed out once; a lost answer is a lost stop (section 7).
 
-### 4.2 An elevator asks where to go next
+### 4.5 Push: what our central sends to the group's elevators (contract 4)
 ```
-GET /api/elevators/A1/next-destination
+POST http://H:(Q + car)/assignments {"elevator": "A", "requestId": "1", "originFloor": 0, "destinationFloor": 2}
 ```
-| Status | Body | Meaning |
+One queue and thread per car; retried after 0.5, 1 and 2 s on no answer or 5xx. On a `4xx`, or after every try failed,
+the central forgets the request, so the car's seat isn't held for ever.
+
+## 5. Which mixes with the other team work
+
+| Keypad | Central | Elevators | Works | How |
+|---|---|---|---|---|
+| ours | ours | ours | yes | pull |
+| theirs | ours | ours | yes | pull; their evaluation uses `/reset` and gets our elevators' events |
+| ours | theirs | theirs | yes | our keypad follows the contract (and handles `WAITING`) |
+| theirs | theirs | theirs | yes | theirs |
+| ours or theirs | ours | theirs | yes | `--assignments push --physics contract` |
+| ours or theirs | theirs | ours | **no** | their central only sends pairs; our elevators don't order stops themselves (they stay simple) |
+
+Interop runs use a one-sector building (`--floors --elevators`): the other team's parts have no sectors or transfers.
+
+**Verified 2026-12-24 against the other team's code** (Elevate repository, main; 10 floors, 2 elevators, one computer):
+- our keypad + our central (`--assignments push --physics contract`) + their elevators: the ride was made, and their
+  events freed the seat in our central (`GET /elevators`: passengers 0, floor 5);
+- their keypad (`elevator-ui`) + our central + our elevators: assigned and served;
+- their evaluation (`--scenario morning --passengers 10`) + our central + our elevators: 10 sent, 10 completed,
+  0 unfinished (waiting 11.4 s, total 43.6 s on average);
+- our keypad + their central (built with `-Dmaven.compiler.release=21`) + their elevators: assigned.
+
+## 6. What the brain assumes
+| Assumption | Detail | If the real elevators differ |
 |---|---|---|
-| `200` | `{"nextFloor":12,"boarding":["r-00007"]}` | go to floor 12 and open the doors there. `boarding`: the request ids the brain lets on at that stop (its lobby "turn"); an elevator may ignore it |
-| `204` | none | nothing to do right now: ask again |
-| `404` | none | unknown elevator id, or a wrong path |
-| `405` | `{"error":"GET only"}` | wrong method |
+| Start | every car starts idle on the ground floor | the plan starts from a wrong place |
+| Travel and doors | `--physics ours`: trapezoid motion (1 m/s², 2.5 m/s, 3.5 m per floor, 0.5 s start), 8 s doors; `contract`: 1.9 s per floor, 3 s doors | predictions off; still works |
+| Capacity | see `--capacity` | under- or over-used cars |
+| Weight and overload | our own elevators only: the car reports its load as the doors close (`?loadKg=`, `&peakKg=` after an overload). In the live run `sim/live/CarLoads` plays the people | an elevator that sends nothing: no overload safety net |
+| Lobby queues | see `--lobby`. On the ground floor and a sector's shared floors a car takes the longest-waiting booked parties that fit; the others wait for its next visit. The "turn" reaches a passenger in `boarding` | without a display showing the turn, passengers would all board |
+| Push mode | the brain still plans an order for the car, to price new requests; the elevator may visit the stops in another order | the estimates are approximate |
 
-Optional query, the car's weight sensor as its doors closed (e.g. `.../next-destination?loadKg=412.5&peakKg=700.0`):
-`loadKg` = the load it leaves with; `peakKg` = only after an overload at that stop, the load before anyone stepped
-out (needs `loadKg`, not below it). Send them **once**, on the first call after the doors close (not again after a
-`204`), or the brain counts the same overload twice. Bad values: `400`.
+## 7. Known limitations
+1. **A lost `next-destination` answer is a lost stop** (no acknowledgement). Proposed fix: the car confirms each
+   answer with its next call (`?done=<n>`), and the central repeats an unconfirmed one.
+2. **No cancel and no re-assignment.**
+3. **A restart of the central loses everything** (nothing is stored).
+4. A sector's cars depend on that sector's central.
 
-Notes:
-- **Long polling.** With nothing to do, the brain holds the request open for up to **25 seconds**, and answers as
-  soon as a passenger gives that car work, or `204` at 25 s. The elevator then asks again.
-  **The elevator's HTTP client timeout, if it has one, must be longer than 25 s.** (Ours sets no timeout and simply waits.)
-- **The answer is handed out once.** The stop is removed from the car's plan the moment the brain answers. If the
-  answer is lost on the way, that stop is lost (see 7).
-- **When to call:** right when the car is ready to leave, i.e. after its doors have closed at the floor it was sent to.
-  The call time is the brain's departure time for the trip. The first call is at start-up.
-- `nextFloor` equal to the car's current floor means: open the doors again here (someone boards).
-- The brain treats the car as having arrived at the floor it answered with, and updates who is in the car, using its
-  own timing model (section 6). The elevator doesn't report arrivals.
-- Query parameters are ignored today (which is why adding some later is backward compatible).
-
-## 5. Sequences
-
-### 5.1 A normal trip
+## 8. Test checklist (curl; `curl.exe` ships with Windows 10 and 11)
+Start `CentralMain --floors 20 --elevators 2` (no elevators running), then:
 ```
-Passenger   Keypad (floor 5)         Brain                       Elevator B1 (idle, long poll open)
-   │ types 12 │                        │                                  │
-   │─────────►│ POST {5,12} ─────────► │ picks car B1                     │
-   │          │◄── 200 {B1, r-00007} ──│                                  │
-   │ sees "B1"│                        │── 200 {nextFloor:5} ────────────►│ (answers the open poll)
-   │          │                        │                                  │ travels to 5, doors open (passenger boards), close
-   │          │                        │◄── GET next-destination ─────────│
-   │          │                        │── 200 {nextFloor:12} ───────────►│ travels to 12, doors open (passenger leaves), close
-   │          │                        │◄── GET next-destination ─────────│
-   │          │                        │   (nothing left: holds it open up to 25 s, then 204)
+# a request                        expect 200 {"requestId":"1","status":"ASSIGNED","elevator":"A"}
+curl.exe -i -X POST http://localhost:8080/requests -H "Content-Type: application/json" -d "{\"startFloor\":4,\"destinationFloor\":11}"
+# same floor / no such floor       expect 400 with the reason
+curl.exe -i -X POST http://localhost:8080/requests -H "Content-Type: application/json" -d "{\"startFloor\":4,\"destinationFloor\":4}"
+curl.exe -i -X POST http://localhost:8080/requests -H "Content-Type: application/json" -d "{\"startFloor\":0,\"destinationFloor\":20}"
+# ask about it, the building, the cars
+curl.exe -i http://localhost:8080/requests/1
+curl.exe -i http://localhost:8080/config
+curl.exe -i http://localhost:8080/elevators
+# the car's stops                  expect {"nextFloor":4,"boarding":["1"],...}, then {"nextFloor":11,...,"alighting":["1"]}
+curl.exe -i http://localhost:8080/elevators/A/next-destination
+curl.exe -i http://localhost:8080/elevators/A/next-destination
+# an event, a wrong one            expect 200, then 400 "Unknown request."
+curl.exe -i -X POST http://localhost:8080/events -H "Content-Type: application/json" -d "{\"elevator\":\"A\",\"event\":\"PICKED_UP\",\"requestId\":\"1\",\"floor\":4,\"timeMs\":1}"
+curl.exe -i -X POST http://localhost:8080/events -H "Content-Type: application/json" -d "{\"elevator\":\"A\",\"event\":\"PICKED_UP\",\"requestId\":\"9\",\"floor\":4,\"timeMs\":1}"
+# start over                       expect {"status":"RESET_SUCCESS"}, then /requests is []
+curl.exe -i -X POST http://localhost:8080/reset
+curl.exe -i http://localhost:8080/requests
 ```
 
-### 5.2 A transfer in the tower (5 → 90)
-Three independent requests to three brains: `POST` to brain 0 `{5,40}`, then to brain 1 `{1,41}` (floors 40→80
-in that brain's numbering), then to brain 2 `{1,11}` (80→90). The passenger presses again at each transfer floor.
-
-### 5.3 Failures
-| What | What should happen |
-|---|---|
-| Brain not reachable | elevator waits (we use 2 s) and asks again; keypad shows an error and the passenger presses again |
-| `204` | the elevator asks again at once |
-| `404` for an elevator | misconfigured id: stop and report, don't keep retrying |
-| `400` | a bug on the caller's side: don't retry the same request |
-
-## 6. What the brain assumes (and what happens if it's wrong)
-
-| Assumption | Detail | If the real elevator differs |
+## 9. Decisions
+| # | Topic | State |
 |---|---|---|
-| Start | every car starts idle at **floor 1** | the plan starts from a wrong position |
-| Travel time | trapezoid motion: acceleration 1 m/s², deceleration 1 m/s², top speed 2.5 m/s, 3.5 m per floor, 0.5 s start delay | predictions off; still works |
-| Door time | 8 s doors open per stop | predictions off; still works |
-| Capacity | at most **3 passenger parties** (1-3 people each) on board per car | a heavier or bigger car is under-used |
-| Weight and overload | **simulator and live run.** The car reports its load as its doors close (`?loadKg=`, and `&peakKg=` after an overload) with its next `next-destination` call. In the live run `sim/live/CarLoads` plays the people (same rules as `Runner`: 630 kg, one newcomer steps out at a time, never emptying the car, 3 s per step-out, the refused party presses again after 10 s) and is each `ElevatorController`'s `LoadSensor` | an elevator that sends nothing: nothing breaks; no overload safety net |
-| Lobby queues | **on in the simulator and in the live run** (`Main` gives each `BrainServer` the same lobby floors as `Runner`). Where on: the ground floor and the tower's transfer floors, a car takes the longest-waiting booked parties that fit, the others wait for its next visit | see below |
-
-**Lobby queue assumption (not built).** The brain plans as if a queue display or ticket existed at those floors:
-each booked party knows its car and its turn, and only boards then. Keypads today only show the car. To make it
-real: a display ("car A, ticket 14, next trip"), keypads showing the turn, and no passenger boarding before it.
-On every other floor, everyone booked for the car tries to board at its first visit.
-In the live run the "turn" travels in the `boarding` field of `next-destination` (section 4): the elevator hands it
-to its door listener, and a simulated passenger only gets on at an opening whose `boarding` has their request id.
-
-Wrong timing assumptions only make the brain's waiting-time predictions less accurate; the car always goes where it
-is told, in the order it is told.
-
-## 7. Known limitations (so nobody is surprised)
-1. **No acknowledgement of `next-destination`.** A lost answer means a lost stop and its passenger is never served.
-   (PROPOSED fix in 8.3.)
-2. **No cancel and no re-assignment.** A passenger who walks away stays booked; a broken car keeps its passengers.
-3. **No request status, no door events, no position report.** The brain only knows what it planned.
-4. **Brain restart loses everything** (nothing is stored).
-5. A group's cars are all-or-nothing with one brain: if its brain dies, that group stops.
-
-## 8. PROPOSED additions (not implemented)
-
-### 8.1 Overload signals (two optional flags, sent when the doors close)
-> **Revised 2026-12-18:** weight is part of the protocol, because the other team's status call has `currentWeightKg`
-> and `operatingState`. Instead of the two flags below, the elevator would report those two fields (same names) on each
-> `next-destination` call, and the brain derives "full" (at or above 80% of the rated load) and "overloaded" itself.
-> Their elevators: the brain reads the same fields from their status call. Open: how an overload is seen when the
-> reading is taken after someone has stepped out (an `operatingState` raised while the doors are open, or a weight
-> readable at that moment), and where the rated load comes from. Needs a live load tracker and sensor
-> (see `interop-ledger.md`, C4). The flags below are kept as the earlier proposal.
-```
-GET /api/elevators/A1/next-destination?full=true&overloaded=false
-```
-| Parameter | Meaning | If missing |
-|---|---|---|
-| `full` | at door close, the load was at or above 80% of the car's **own** rated load | `false` |
-| `overloaded` | the overload alarm went off at the floor it's leaving and someone had to step out | `false` |
-
-- The car judges itself with its own rating: the brain never needs weights.
-- `full`: the car's next stop must include a drop-off. `overloaded`: don't send this car back to that floor for
-  pickups while the people who were inside then are still inside; give the refused party's next press priority.
-- Backward compatible. Alternative for teams that want GETs without state:
-  `POST /api/elevators/{id}/status` with `{"full":true,"overloaded":false}` just before the GET.
-
-### 8.2 Status report (for displays and tools)
-The other team's draft has `GET /api/v1/elevators/{id}/status` returning `elevatorId`, `operatingState`, `currentFloor`,
-`doorState`, `currentWeightKg` and `nextStops` (see `other-team-api-draft.md`). If we offer a status call, it should use
-the same fields. Two ways:
-- **A. Brain answers for all cars:** `GET /api/elevators/{id}/status` →
-  `{"elevatorID":"A1","lastFloor":12,"nextStops":[20,31]}`. `lastFloor` is the last floor the brain sent the car to
-  (its prediction, not a measurement), `nextStops` its remaining planned stops. No server needed on each elevator.
-- **B. Elevators push their real state** to the brain: `POST /api/elevators/{id}/status` with the measured floor.
-  Needs the brain to store it; nothing uses it yet.
-We lean towards A for the first version. **To be agreed.**
-
-### 8.3 Making `next-destination` safe to retry
-Add `?done=<sequence>` or an answer counter: the brain keeps the last answer per car until the car confirms it with
-its next call, and repeats it if asked with the same sequence number. Removes limitation 1.
-
-## 9. What each side must implement
-
-**Keypad**
-- [ ] Knows its own floor and the brain URL(s) it can reach (group URL + floor range).
-- [ ] Rejects destination = own floor; refuses floors no group serves (the passenger types the transfer floor).
-- [ ] `POST /api/requests` with the group's own floor numbers; shows `elevatorID` from a `200`.
-- [ ] Handles `400` and an unreachable brain with a message.
-
-**Elevator**
-- [ ] Knows its id and its brain URL; starts at floor 1.
-- [ ] Loop: `GET next-destination` → on `200` go there, open doors, close → ask again; on `204` ask again at once.
-- [ ] No HTTP timeout, or one above 25 s; on connection failure wait (ours: 2 s) and retry; on `404` stop.
-- [ ] Asks again only after its doors have closed.
-- [ ] (PROPOSED) sends `full` and `overloaded`.
-
-**Brain** (ours): everything in sections 4-6. Another team's brain would have to offer the same two calls.
-
-**Display / tool** (optional): nothing today (see 8.2).
-
-## 10. Test checklist (curl; `curl.exe` ships with Windows 10 and 11)
-```
-# 1. a request is accepted                     expect 200 and {"elevatorID":"A1","requestId":"r-00001"}
-curl.exe -i -X POST http://localhost:8080/api/requests -H "Content-Type: application/json" -d "{\"fromFloor\":5,\"toFloor\":12}"
-# 2. bad floors                                expect 400 and {"error":"fromFloor and toFloor must differ"}
-curl.exe -i -X POST http://localhost:8080/api/requests -H "Content-Type: application/json" -d "{\"fromFloor\":5,\"toFloor\":5}"
-# 3. wrong method                              expect 405
-curl.exe -i http://localhost:8080/api/requests
-# 4. the car gets its stop                     expect 200 and {"nextFloor":5}
-curl.exe -i http://localhost:8080/api/elevators/A1/next-destination
-# 5. then the drop-off                         expect {"nextFloor":12}
-curl.exe -i http://localhost:8080/api/elevators/A1/next-destination
-# 6. nothing left: held open ~25 s             expect 204
-curl.exe -i http://localhost:8080/api/elevators/A1/next-destination
-# 7. unknown car                               expect 404
-curl.exe -i http://localhost:8080/api/elevators/Z9/next-destination
-```
-(The first idle car that is assigned depends on the brain; use the id from step 1.)
-Also check with the real devices: a keypad with each error, an elevator that is stopped for 1 minute (long polls
-return `204` and nothing is lost), the brain started after the elevators, and a tower trip across two groups.
-
-## 11. Decisions for the meeting
-| # | Topic | Our proposal | Their answer |
-|---|---|---|---|
-| 1 | One brain per group, ports `8080 + group`, ids `A1…` | as in section 2 | |
-| 2 | Floors: each brain's own numbering vs building floors in the API | brain's own (3.1) | |
-| 3 | Who produces each component (brain, keypads, elevators, display) | | |
-| 4 | Field names (`elevatorID`, `requestId`, `fromFloor`, `toFloor`, `nextFloor`) | keep | |
-| 5 | Elevator status report: option A or B (8.2); who calls it | A | |
-| 6 | Overload flags `full` / `overloaded` (8.1): sent or not | yes, optional | |
-| 7 | Safe retry of `next-destination` (8.3) | yes | |
-| 8 | Capacity: 3 parties per car is a planning cap; real rated load? | keep for now | |
-| 9 | Lobby queues: do keypads/displays show a turn? | assumed, not built | |
-| 10 | Long-poll length (25 s) and elevator timeout | as is | |
-| 11 | Transfers: passenger types each hop (3.1), or the keypad does | passenger | |
-| 12 | Cancel, request status, door/position events | not now | |
+| 1 | Paths, field names, floors from 0, ports | the group's contract |
+| 2 | Our elevators pull; the group's elevators keep `POST /assignments`, which our central can send (push mode) | settled; nobody changes their elevators |
+| 3 | Car names: one letter per car, A-T across the building | done |
+| 4 | Capacity, lobby queues, physics: contract rules for `--floors`, ours for `--building` | done |
+| 5 | Several-sector buildings and other teams' parts | not mixed |
+| 6 | Their central with our elevators | not supported |
+| 7 | Safe retry of `next-destination` | proposed (7.1) |

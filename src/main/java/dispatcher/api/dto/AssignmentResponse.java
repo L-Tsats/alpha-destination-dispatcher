@@ -1,4 +1,5 @@
 package dispatcher.api.dto;
 
-// requestId: ask GET /api/requests/{requestId} later to see when the passenger arrives
+// elevatorID: the car that took the request. requestId: this request's id; the brain lists it in the
+// "boarding" of the next-destination answer for the stop where the passenger may get on.
 public record AssignmentResponse(String elevatorID, String requestId) {}

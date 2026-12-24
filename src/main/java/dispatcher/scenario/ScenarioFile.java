@@ -36,7 +36,8 @@ public class ScenarioFile {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
     private String name;
-    private String building;
+    private String building;                       // the building's name (the only thing older files have)
+    private List<Building.Sector> sectors;         // the building's full sector list: the file needs no template next to it
     private int lengthMinutes;
     private Recipe recipe;
     private List<PassengerEntry> passengers;
@@ -46,6 +47,7 @@ public class ScenarioFile {
     public ScenarioFile(String name, Building building, int lengthMinutes, Recipe recipe, List<Passenger> passengers) {
         this.name = name;
         this.building = building.name();
+        this.sectors = new ArrayList<>(building.sectors());
         this.lengthMinutes = lengthMinutes;
         this.recipe = recipe;
         this.passengers = new ArrayList<>();
@@ -80,11 +82,26 @@ public class ScenarioFile {
         if (f == null || f.building == null || f.passengers == null) {
             throw new IOException(file + " is not a scenario file (needs building and passengers)");
         }
+        try {
+            f.building();   // fail here, with the file's name, not later in the middle of a run
+        } catch (IllegalArgumentException e) {
+            throw new IOException(file + ": " + e.getMessage());
+        }
         return f;
     }
 
     public String name() { return name; }
-    public Building building() { return Building.parse(building); }
+
+    // The saved sector list if the file has one (so a custom building or a template needs nothing else);
+    // older files only have the building's name, which must then be a built-in or a template that exists
+    public Building building() {
+        if (sectors == null || sectors.isEmpty()) return Building.parse(building);
+        Building saved = new Building(building, sectors);
+        for (Building preset : Building.values()) {
+            if (preset.equals(saved)) return preset;   // a built-in comes back as the built-in itself
+        }
+        return saved;
+    }
     public int lengthMinutes() { return lengthMinutes; }
     public Recipe recipe() { return recipe; }
 

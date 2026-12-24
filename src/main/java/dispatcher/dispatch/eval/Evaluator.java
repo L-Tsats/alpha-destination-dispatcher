@@ -4,15 +4,13 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import dispatcher.timing.Dwell;
-import dispatcher.timing.TravelModel;
+import dispatcher.timing.Physics;
 
 public class Evaluator {
     private final double[] travelTable;
 
     public Evaluator(int nFloors) {
-        TravelModel model = new TravelModel();
-        this.travelTable = model.buildTravelTable(nFloors);
+        this.travelTable = Physics.travelTable(nFloors);
     }
 
     public PlanEvaluation evaluate(List<Stop> stops, int startFloor, double currentTime) {
@@ -33,7 +31,7 @@ public class Evaluator {
                 deliveryWaits.put(deliveryRequest.getRequestId(), (clock - deliveryRequest.getArrivalTime()));
             }
 
-            clock += Dwell.SECONDS;
+            clock += Physics.dwellSeconds();
         }
 
         return new PlanEvaluation(pickupWaits, deliveryWaits);

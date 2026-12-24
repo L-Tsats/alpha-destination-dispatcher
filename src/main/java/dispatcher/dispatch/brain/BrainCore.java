@@ -26,8 +26,7 @@ import static dispatcher.dispatch.eval.Status.WAITING;
 import dispatcher.dispatch.eval.Stop;
 import dispatcher.dispatch.search.DirectionalSearch;
 import dispatcher.dispatch.search.Search;
-import dispatcher.timing.Dwell;
-import dispatcher.timing.TravelModel;
+import dispatcher.timing.Physics;
 
 public class BrainCore {
     private final int nFloors;
@@ -95,11 +94,12 @@ public class BrainCore {
     private final double[] travelTable;
 
     public BrainCore(int nFloors, int nCars) {
-        this(nFloors, nCars, "");
+        this(nFloors, nCars, 0);
     }
 
-    // carSuffix is added to every car id: "2" gives A2, B2, ... (the sector number)
-    public BrainCore(int nFloors, int nCars, String carSuffix) {
+    // firstCar: how many cars come before this brain's in the building, so the letters carry on across sectors:
+    // 0 names the cars A, B, C, ..., 4 names them E, F, G, ... (the first four belong to another sector)
+    public BrainCore(int nFloors, int nCars, int firstCar) {
         this.nFloors = nFloors;
         this.nCars = nCars;
         this.search = new Search(nFloors);
@@ -107,10 +107,10 @@ public class BrainCore {
         this.search.setCancelCheck(() -> Thread.currentThread().isInterrupted());
         this.directionalSearch = new DirectionalSearch();
         this.assigner = new InsertionAssigner(nFloors);
-        travelTable = new TravelModel().buildTravelTable(nFloors);
+        travelTable = Physics.travelTable(nFloors);
 
         for(int i = 0; i < nCars; i++) {
-            Car car = new Car((char)('A' + i) + carSuffix, 1);
+            Car car = new Car(String.valueOf((char) ('A' + firstCar + i)), 1);
             carPlans.put(car.getId(), new CarPlan(car, false));
         }
     }
@@ -250,6 +250,77 @@ public class BrainCore {
         return carPlans.get(carId).getCar();
     }
 
+    // What the brain believes about one car right now: a prediction, not a measurement.
+    // floor: the last floor it sent the car to (where the car is or is heading); nextFloor: the stop after that,
+    // null if none; booked: parties given to this car and not delivered yet
+    public record CarSummary(String id, int floor, boolean idle, Integer nextFloor, int booked) { }
+
+    // One summary per car, in car order
+    public List<CarSummary> carSummaries() {
+        List<CarSummary> list = new ArrayList<>();
+        for (CarPlan plan : carPlans.values()) {
+            Car car = plan.getCar();
+            Integer next = plan.getRoute().isEmpty() ? null : plan.getRoute().get(0).getFloor();
+            list.add(new CarSummary(car.getId(), car.getDestFloor(), car.isIdle(), next, plan.unfinishedCount()));
+        }
+        return list;
+    }
+
+    // How many parties (passengers) the capacity rule lets into a car at once; 0 for the weight rule
+    public int requestCap() {
+        return loadModel.maxRequests();
+    }
+
+    // ---------- push mode: the elevator orders its own stops and only tells us what happened ----------
+    // Its events replace the brain's own model of the car: where it is, who got in, who got out. The brain still
+    // keeps a planned route for the car, so the cost of giving it a new request can be estimated (approximately:
+    // the elevator may visit the stops in another order).
+
+    // An event from a car. pickedUp: true for PICKED_UP, false for DROPPED_OFF; requestId null for IDLE.
+    // floor: the brain's own floor number (from 1). Repeated or unknown events change nothing.
+    public void reported(String carId, String requestId, boolean pickedUp, int floor, double now) {
+        CarPlan plan = carPlans.get(carId);
+        if (plan == null) return;
+        Car car = plan.getCar();
+        car.setDestFloor(floor);
+        car.setNextDecisionTime(now);
+        if (requestId != null) {
+            for (Request r : plan.getRequests()) {
+                if (!r.getRequestId().equals(requestId)) continue;
+                if (pickedUp && r.getStatus() == WAITING) {
+                    waits.put(r.getRequestId(), now - r.getArrivalTime());
+                    r.setStatus(BOARDED);
+                } else if (!pickedUp && r.getStatus() != DELIVERED) {
+                    waits.putIfAbsent(r.getRequestId(), now - r.getArrivalTime());   // a pickup we never heard of
+                    journeys.put(r.getRequestId(), now - r.getArrivalTime());
+                    r.setStatus(DELIVERED);
+                }
+            }
+        }
+        refreshAfterReport(plan, now);
+    }
+
+    // A request whose assignment never reached its car: forget it (no wait or journey is recorded)
+    public void abandon(String carId, String requestId, double now) {
+        CarPlan plan = carPlans.get(carId);
+        if (plan == null) return;
+        for (Request r : plan.getRequests()) {
+            if (r.getRequestId().equals(requestId)) r.setStatus(DELIVERED);
+        }
+        refreshAfterReport(plan, now);
+    }
+
+    // After an event: the car is idle if nothing is left for it, otherwise its route is planned again from where it is
+    private void refreshAfterReport(CarPlan plan, double now) {
+        if (plan.unfinishedCount() == 0) {
+            plan.setRoute(new ArrayList<>());
+            plan.getCar().setIdle(true);
+        } else {
+            plan.getCar().setIdle(false);
+            replan(plan, now, DEPARTURE_REPLAN_SECONDS);
+        }
+    }
+
     public PlanEvaluation result() {
         return new PlanEvaluation(waits, journeys);
     }
@@ -268,11 +339,11 @@ public class BrainCore {
             r.setStatus(DELIVERED);
         }
 
-        car.setNextDecisionTime(arrival + Dwell.SECONDS);
+        car.setNextDecisionTime(arrival + Physics.dwellSeconds());
 
         // the last search for this car was cut short: try again while the doors are open
         if(reSearchEnabled && plan.isSearchIncomplete()) {
-            replan(plan, arrival, Dwell.SECONDS);   // the doors are open for this long anyway
+            replan(plan, arrival, Physics.dwellSeconds());   // the doors are open for this long anyway
         }
 
         return car.getNextDecisionTime();

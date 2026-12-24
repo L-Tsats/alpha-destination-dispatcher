@@ -98,10 +98,10 @@ public class Runner {
         sectorOfCar = new HashMap<>();
         int sectors = building == null ? 1 : building.sectorCount();
         for (int s = 0; s < sectors; s++) {
-            String suffix = building == null ? "" : String.valueOf(s + 1);
+            int firstCar = building == null ? 0 : building.firstCar(s);
             int floors = building == null ? nFloors : building.sectorFloors(s);
-            int cars = building == null ? totalCars : building.carsPerSector();
-            BrainCore b = new BrainCore(floors, cars, suffix);
+            int cars = building == null ? totalCars : building.carsInSector(s);
+            BrainCore b = new BrainCore(floors, cars, firstCar);
             b.setDirectionalSearch(directionalSearch);
             b.setFixedSearchSeconds(fixedSearchSeconds);
             b.setBudgetOverride(budgetOverride);
@@ -115,7 +115,7 @@ public class Runner {
             if (lobbyQueues) b.setLobbyFloors(lobbyFloors(s, sectors, floors));
             brains.add(b);
             for (int i = 0; i < cars; i++) {
-                sectorOfCar.put((char) ('A' + i) + suffix, s);
+                sectorOfCar.put(String.valueOf((char) ('A' + firstCar + i)), s);
             }
         }
         brain = brains.get(0);
@@ -187,11 +187,14 @@ public class Runner {
 
                     // Where the party stands now (a transfer floor after an earlier ride) and where this ride goes
                     int from = standingOn.getOrDefault(p, p.getFromFloor());
-                    int sector = sectored() ? Building.sectorOf(nFloors, from, p.getToFloor()) : 0;
-                    int hop = sectored() ? Building.nextHop(nFloors, from, p.getToFloor()) : p.getToFloor();
+                    int sector = sectored() ? building.sectorOf(from, p.getToFloor()) : 0;
+                    int hop = sectored() ? building.nextHop(from, p.getToFloor()) : p.getToFloor();
                     BrainCore b = brains.get(sector);
 
-                    BrainCore.Ack ack = b.submit(Building.toLocal(from, sector), Building.toLocal(hop, sector), clock, nextTime);
+                    // a one-sector run (or no building at all) uses the building's floor numbers as they are
+                    int localFrom = sectored() ? building.toLocal(from, sector) : from;
+                    int localHop = sectored() ? building.toLocal(hop, sector) : hop;
+                    BrainCore.Ack ack = b.submit(localFrom, localHop, clock, nextTime);
                     String id = key(sector, ack.requestId());
                     passengerById.put(id, p);
                     hopOf.put(id, hop);

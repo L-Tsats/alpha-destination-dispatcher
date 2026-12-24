@@ -1,5 +1,8 @@
 # Interoperability ledger: differences to resolve, one by one
 
+> **Superseded 2026-12-24.** Everything here was settled by the group's contract (`rest-api.md` in the Elevate
+> repository) and is built; what works with what is in `elevator-protocol.md`, section 5. Kept as history.
+
 Their side: `other-team-api-draft.md` (four slides). Ours: `elevator-protocol.md`.
 DECIDED = Lampis decided (2026-12-18). Nothing below is built yet. "Cheapest" = smallest change on OUR side.
 

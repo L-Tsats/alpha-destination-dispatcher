@@ -1,0 +1,8 @@
+{
+  "name": "HIGHRISE",
+  "sectors": [
+    { "minFloor": 1,  "maxFloor": 40,  "cars": 3 },
+    { "minFloor": 40, "maxFloor": 80,  "cars": 3 },
+    { "minFloor": 80, "maxFloor": 120, "cars": 3 }
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "name": "MIDRISE",
+  "sectors": [
+    { "minFloor": 1,  "maxFloor": 30, "cars": 3 },
+    { "minFloor": 30, "maxFloor": 60, "cars": 3 }
+  ]
+}
