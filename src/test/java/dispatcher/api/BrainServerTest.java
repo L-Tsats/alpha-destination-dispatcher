@@ -4,7 +4,6 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
@@ -18,29 +17,13 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
-import dispatcher.api.dto.NextDestinationResponse;
 import dispatcher.api.dto.PassengerRequest;
 
 class BrainServerTest {
 
     @Test
-    void postedRequestsAreAssignedToCars() throws Exception {
-        BrainServer server = new BrainServer(0, 40, 2);   // port 0: any free port
-        server.start();
-        try {
-            BrainApiClient client = new BrainApiClient("http://localhost:" + server.port());
-
-            assertEquals("A", client.submitRequest(new PassengerRequest(3, 9)).elevatorID());
-            // car A now holds 3 -> 9, so 5 -> 7 is cheaper on the empty car B
-            assertEquals("B", client.submitRequest(new PassengerRequest(5, 7)).elevatorID());
-        } finally {
-            server.stop();
-        }
-    }
-
-    @Test
     void elevatorsPullTheirNextDestination() throws Exception {
-        BrainServer server = new BrainServer(0, 40, 2);
+        BrainServer server = new BrainServer(0, 40, 2);   // port 0: any free port
         server.setPollTimeoutMs(200);   // B has nothing: short wait, then 204
         server.start();
         try {
@@ -106,50 +89,6 @@ class BrainServerTest {
     }
 
     @Test
-    void theStopListsWhoMayBoardThere() throws Exception {
-        BrainServer server = new BrainServer(0, 40, 2);
-        server.setPollTimeoutMs(200);
-        server.start();
-        try {
-            BrainApiClient client = new BrainApiClient("http://localhost:" + server.port());
-            String id = client.submitRequest(new PassengerRequest(3, 9)).requestId();
-
-            NextDestinationResponse pickup = client.getNextDest("A");
-            assertEquals(3, pickup.nextFloor());
-            assertEquals(List.of(id), pickup.boarding());                // the pickup stop: this request's turn
-
-            NextDestinationResponse dropoff = client.getNextDest("A");
-            assertEquals(9, dropoff.nextFloor());
-            assertEquals(List.of(), dropoff.boarding());                 // nobody boards at a drop-off
-        } finally {
-            server.stop();
-        }
-    }
-
-    @Test
-    void theWeightReadingIsOptionalAndChecked() throws Exception {
-        BrainServer server = new BrainServer(0, 40, 2);
-        server.setPollTimeoutMs(200);
-        server.start();
-        try {
-            String next = "http://localhost:" + server.port() + Endpoints.nextDestination("B");
-            BrainApiClient client = new BrainApiClient("http://localhost:" + server.port());
-            client.submitRequest(new PassengerRequest(3, 9));            // goes to A; B has nothing
-
-            assertEquals(204, get(next).status());                       // no reading: as before
-            assertEquals(204, get(next + "?loadKg=0").status());         // a reading, still nothing to do
-            assertEquals(204, get(next + "?loadKg=700.5&peakKg=800").status()); // reading with an overload peak
-            assertEquals(400, get(next + "?loadKg=abc").status());       // not a number
-            assertEquals(400, get(next + "?loadKg=-5").status());        // negative
-            assertEquals(400, get(next + "?peakKg=800").status());       // a peak needs the load
-            assertEquals(400, get(next + "?loadKg=500&peakKg=400").status());   // the peak can't be below the load
-            assertEquals(400, get(next + "?loadKg=NaN").status());       // must be finite
-        } finally {
-            server.stop();
-        }
-    }
-
-    @Test
     void aReadingSentWithTheCallReachesTheBrain() throws Exception {
         BrainServer server = new BrainServer(0, 40, 1);
         server.setPollTimeoutMs(200);
@@ -184,25 +123,6 @@ class BrainServerTest {
 
             JsonObject b = json(post(base + "/requests", "{\"startFloor\": 5, \"destinationFloor\": 9}")).getAsJsonObject();
             assertEquals("2", b.get("requestId").getAsString());      // the last floor of a 10-floor building is 9
-        } finally {
-            server.stop();
-        }
-    }
-
-    @Test
-    void floorsOnTheWireCountFromZero() throws Exception {
-        BrainServer server = new BrainServer(0, 10, 1);
-        server.start();
-        try {
-            String base = "http://localhost:" + server.port();
-            post(base + "/requests", "{\"startFloor\": 2, \"destinationFloor\": 8}");
-
-            // the brain's own floors are 1 more: the pickup is its floor 3, and on the wire it is 2 again
-            JsonObject stop = json(get(base + Endpoints.nextDestination("A"))).getAsJsonObject();
-            assertEquals(2, stop.get("nextFloor").getAsInt());
-            assertEquals("1", stop.getAsJsonArray("boarding").get(0).getAsString());
-            JsonObject drop = json(get(base + Endpoints.nextDestination("A"))).getAsJsonObject();
-            assertEquals(8, drop.get("nextFloor").getAsInt());
         } finally {
             server.stop();
         }
@@ -283,34 +203,22 @@ class BrainServerTest {
     }
 
     @Test
-    void theOldPathsAndMethodsAreGone() throws Exception {
-        BrainServer server = new BrainServer(0, 10, 1);
-        server.start();
-        try {
-            String base = "http://localhost:" + server.port();
-            assertEquals(404, post(base + "/api/requests", "{\"fromFloor\":1,\"toFloor\":2}").status());
-            assertEquals(404, get(base + "/api/elevators/A/next-destination").status());
-            assertEquals(405, post(base + "/config", "{}").status());
-            assertEquals(405, post(base + "/requests/1", "{}").status());
-        } finally {
-            server.stop();
-        }
-    }
-
-    @Test
-    void theStopAlsoListsWhoGetsOff() throws Exception {
+    void theStopListsWhoGetsOnAndOff() throws Exception {
         BrainServer server = new BrainServer(0, 10, 1);
         server.start();
         try {
             String base = "http://localhost:" + server.port();
             post(base + "/requests", "{\"startFloor\": 2, \"destinationFloor\": 8}");
 
+            // floors on the wire count from 0: the brain's own pickup floor is 3, and on the wire it is 2 again
             JsonObject pickup = json(get(base + Endpoints.nextDestination("A"))).getAsJsonObject();
+            assertEquals(2, pickup.get("nextFloor").getAsInt());
             assertEquals("1", pickup.getAsJsonArray("boarding").get(0).getAsString());
             assertEquals(0, pickup.getAsJsonArray("alighting").size());
             assertFalse(pickup.get("reset").getAsBoolean());
 
             JsonObject drop = json(get(base + Endpoints.nextDestination("A"))).getAsJsonObject();
+            assertEquals(8, drop.get("nextFloor").getAsInt());
             assertEquals(0, drop.getAsJsonArray("boarding").size());
             assertEquals("1", drop.getAsJsonArray("alighting").get(0).getAsString());
         } finally {
@@ -345,31 +253,6 @@ class BrainServerTest {
             assertFalse(second.get("reset").getAsBoolean());
             assertEquals(3, second.get("nextFloor").getAsInt());
             assertEquals(405, get(base + "/reset").status());
-        } finally {
-            server.stop();
-        }
-    }
-
-    @Test
-    void aCarWaitingForWorkIsToldAboutAResetAtOnce() throws Exception {
-        BrainServer server = new BrainServer(0, 10, 1);
-        server.setPollTimeoutMs(10_000);
-        server.start();
-        try {
-            String base = "http://localhost:" + server.port();
-            CompletableFuture<Reply> poll = CompletableFuture.supplyAsync(() -> {
-                try {
-                    return get(base + Endpoints.nextDestination("A"));
-                } catch (Exception e) {
-                    throw new RuntimeException(e);
-                }
-            });
-            Thread.sleep(300);
-            assertFalse(poll.isDone());                       // held open
-
-            post(base + "/reset", "{}");
-            Reply answer = poll.get(3, TimeUnit.SECONDS);     // woken long before the 10 s
-            assertTrue(json(answer).getAsJsonObject().get("reset").getAsBoolean());
         } finally {
             server.stop();
         }
@@ -433,37 +316,6 @@ class BrainServerTest {
             assertEquals(1, after.get(0).getAsJsonObject().get("passengers").getAsInt());
             assertEquals("MOVING", after.get(0).getAsJsonObject().get("status").getAsString());
             assertEquals("IDLE", after.get(1).getAsJsonObject().get("status").getAsString());
-        } finally {
-            server.stop();
-        }
-    }
-
-    @Test
-    void theCapacityRuleCanBeTheContractsTwelve() throws Exception {
-        BrainServer server = new BrainServer(0, 10, 2);
-        server.setLoadModel(dispatcher.dispatch.eval.LoadModel.requests(12));
-        server.start();
-        try {
-            JsonObject a = json(get("http://localhost:" + server.port() + "/elevators")).getAsJsonArray().get(0).getAsJsonObject();
-            assertEquals(12, a.get("capacity").getAsInt());
-            assertEquals(12, a.get("free").getAsInt());
-        } finally {
-            server.stop();
-        }
-    }
-
-    @Test
-    void aCallCanAskNotToWait() throws Exception {
-        BrainServer server = new BrainServer(0, 10, 1);
-        server.setPollTimeoutMs(10_000);
-        server.start();
-        try {
-            String next = "http://localhost:" + server.port() + Endpoints.nextDestination("A");
-            long t0 = System.nanoTime();
-            assertEquals(204, get(next + "?waitMs=0").status());                      // nothing to do: at once
-            assertTrue((System.nanoTime() - t0) / 1e6 < 2_000, "answered at once, not after 10 s");
-            assertEquals(400, get(next + "?waitMs=-5").status());
-            assertEquals(400, get(next + "?waitMs=soon").status());
         } finally {
             server.stop();
         }

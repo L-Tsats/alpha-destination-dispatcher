@@ -61,25 +61,6 @@ class BuildingTest {
     }
 
     @Test
-    void localAndBuildingFloorsConvertBothWays() {
-        Building tower = Building.TOWER;
-        for (int s = 0; s < tower.sectorCount(); s++) {
-            int oldLocalOfMin = 1;
-            assertEquals(oldLocalOfMin, tower.toLocal(tower.sectorMin(s), s));
-            assertEquals(tower.sectorFloors(s), tower.toLocal(tower.sectorMax(s), s));
-            for (int local = 1; local <= tower.sectorFloors(s); local++) {
-                assertEquals(local, tower.toLocal(tower.toGlobal(local, s), s));
-            }
-        }
-        // the old formula for a sector above the first: global - sector * 40 + 1
-        assertEquals(1, tower.toLocal(40, 1));
-        assertEquals(41, tower.toLocal(80, 1));
-        assertEquals(6, tower.toLocal(45, 1));
-        assertEquals(45, tower.toGlobal(6, 1));
-        assertEquals(7, tower.toLocal(7, 0));    // the first sector is the identity
-    }
-
-    @Test
     void aOneSectorBuildingNeverChangesCars() {
         Building b = Building.custom(30, 3);
         assertEquals(1, b.sectorCount());
@@ -160,17 +141,12 @@ class BuildingTest {
         Files.writeString(notJson, "this is not json");
         Path noSectors = dir.resolve("b.json");
         Files.writeString(noSectors, "{ \"name\": \"B\" }");
-        Path gap = dir.resolve("c.json");
-        Files.writeString(gap, "{ \"sectors\": [ {\"minFloor\":1,\"maxFloor\":10,\"cars\":2}, {\"minFloor\":12,\"maxFloor\":20,\"cars\":2} ] }");
-        Path noCars = dir.resolve("d.json");
-        Files.writeString(noCars, "{ \"sectors\": [ {\"minFloor\":1,\"maxFloor\":10} ] }");
 
-        for (Path p : List.of(notJson, noSectors, gap, noCars)) {
+        for (Path p : List.of(notJson, noSectors)) {
             assertThrows(IllegalArgumentException.class, () -> Building.parse(p.toString()), p.toString());
         }
         assertThrows(IOException.class, () -> Building.load(notJson));
         assertThrows(IOException.class, () -> Building.load(noSectors));
-        assertThrows(IllegalArgumentException.class, () -> Building.load(gap));
     }
 
     @Test

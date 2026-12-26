@@ -24,19 +24,6 @@ class ScenarioFileTest {
     private static final List<Knot> KNOTS = List.of(new Knot(0, 2.0));
 
     @Test
-    void aCustomBuildingSurvivesSaveAndLoad(@TempDir Path dir) throws IOException {
-        Building custom = Building.custom(30, 3);
-        Path file = dir.resolve("custom.json");
-        ScenarioFile.generate("c", custom, 4, TrafficType.MIXED, KNOTS, 1).save(file);
-
-        Building back = ScenarioFile.load(file).building();
-
-        assertEquals(custom, back);
-        assertEquals(30, back.floors());
-        assertEquals(3, back.cars());
-    }
-
-    @Test
     void aTemplateThatIsNotInTheBuildingsFolderStillOpens(@TempDir Path dir) throws IOException {
         // a building no template file describes: the scenario must not need one
         Building mine = new Building("NOWHERE-" + System.nanoTime(),

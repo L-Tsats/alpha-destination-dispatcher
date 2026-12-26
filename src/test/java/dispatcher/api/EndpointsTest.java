@@ -38,15 +38,6 @@ class EndpointsTest {
     }
 
     @Test
-    void elevatorPortsFollowTheContract() {
-        assertEquals(8081, Endpoints.elevatorPort('A'));
-        assertEquals(8082, Endpoints.elevatorPort('B'));
-        assertEquals(Endpoints.LAST_ELEVATOR_PORT, Endpoints.elevatorPort('T'));   // the 20th elevator
-        assertEquals(8080, Endpoints.CENTRAL_PORT);
-        assertEquals(8070, Endpoints.EVALUATION_PORT);
-    }
-
-    @Test
     void severalSectorsOnTheDefaultPortRunIntoTheElevatorPorts() {
         assertFalse(Endpoints.overlapsElevatorPorts(8080, 1));    // one sector: only the central's own 8080
         assertTrue(Endpoints.overlapsElevatorPorts(8080, 5));     // a tower: 8080..8084

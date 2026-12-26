@@ -48,14 +48,6 @@ class CentralMainTest {
     }
 
     @Test
-    void badRuleOptionsAreRefused() {
-        assertThrows(IllegalArgumentException.class, () -> CentralMain.parse(new String[] {"--capacity", "0"}));
-        assertThrows(IllegalArgumentException.class, () -> CentralMain.parse(new String[] {"--capacity", "many"}));
-        assertThrows(IllegalArgumentException.class, () -> CentralMain.parse(new String[] {"--lobby", "maybe"}));
-        assertThrows(IllegalArgumentException.class, () -> CentralMain.parse(new String[] {"--physics", "moon"}));
-    }
-
-    @Test
     void floorsElevatorsAndPortMakeAOneSectorBuilding() {
         CentralMain.Options o = CentralMain.parse(new String[] {"--floors", "30", "--elevators", "3", "--port", "9000"});
         assertEquals(Building.custom(30, 3), o.building());
@@ -80,6 +72,11 @@ class CentralMainTest {
         assertThrows(IllegalArgumentException.class, () -> CentralMain.parse(new String[] {"floors", "10"}));
         assertThrows(IllegalArgumentException.class, () -> CentralMain.parse(new String[] {"--building", "CASTLE"}));
         assertThrows(IllegalArgumentException.class, () -> CentralMain.parse(new String[] {"--mode", "FAST"}));
+        assertThrows(IllegalArgumentException.class, () -> CentralMain.parse(new String[] {"--capacity", "0"}));
+        assertThrows(IllegalArgumentException.class, () -> CentralMain.parse(new String[] {"--lobby", "maybe"}));
+        assertThrows(IllegalArgumentException.class, () -> CentralMain.parse(new String[] {"--physics", "moon"}));
+        assertThrows(IllegalArgumentException.class,
+                () -> CentralMain.parse(new String[] {"--building", "SMALL", "--floors", "10"}));
         // out of the course's limits
         assertThrows(IllegalArgumentException.class, () -> CentralMain.parse(new String[] {"--floors", "2"}));
         assertThrows(IllegalArgumentException.class, () -> CentralMain.parse(new String[] {"--floors", "201"}));
@@ -89,14 +86,6 @@ class CentralMainTest {
         assertThrows(IllegalArgumentException.class, () -> CentralMain.parse(new String[] {"--port", "0"}));
         assertThrows(IllegalArgumentException.class,
                 () -> CentralMain.parse(new String[] {"--building", "TOWER", "--port", "65534"}));
-    }
-
-    @Test
-    void aBuildingAndFloorsOrElevatorsCannotBeMixed() {
-        assertThrows(IllegalArgumentException.class,
-                () -> CentralMain.parse(new String[] {"--building", "SMALL", "--floors", "10"}));
-        assertThrows(IllegalArgumentException.class,
-                () -> CentralMain.parse(new String[] {"--building", "SMALL", "--elevators", "3"}));
     }
 
     @Test

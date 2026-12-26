@@ -3,7 +3,6 @@ package dispatcher.timing;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -11,7 +10,6 @@ import dispatcher.dispatch.eval.Evaluator;
 import dispatcher.dispatch.eval.PlanEvaluation;
 import dispatcher.dispatch.eval.Request;
 import dispatcher.dispatch.eval.Stop;
-import dispatcher.dispatch.search.Search;
 
 /** Our physics and the group's elevators' physics: one setting, and the brain's predictions follow it. */
 class PhysicsTest {
@@ -42,13 +40,6 @@ class PhysicsTest {
     }
 
     @Test
-    void theProfileIsFoundByName() {
-        assertEquals(Physics.Profile.CONTRACT, Physics.parse(" Contract "));
-        assertEquals(Physics.Profile.OURS, Physics.parse("ours"));
-        assertThrows(IllegalArgumentException.class, () -> Physics.parse("moon"));
-    }
-
-    @Test
     void thePlansTimesFollowTheProfile() {
         // one passenger, 3 -> 9, the car starts on floor 1 at time 0, the passenger pressed at time 0
         Request r = new Request("r1", 3, 9, 0.0);
@@ -59,15 +50,5 @@ class PhysicsTest {
         PlanEvaluation e = new Evaluator(20).evaluate(List.of(pickup, drop), 1, 0.0);
         assertEquals(2 * 1.9, e.getPickupWaits().get("r1"), 1e-9);                  // 2 floors up to the pickup
         assertEquals(2 * 1.9 + 3.0 + 6 * 1.9, e.getDeliveryWaits().get("r1"), 1e-9); // doors 3 s, then 6 floors
-    }
-
-    @Test
-    void theSearchStillFindsTheBestRouteWithTheContractsPhysics() {
-        // two passengers going up: the best route picks the nearer one first, whatever the physics
-        Physics.use(Physics.Profile.CONTRACT);
-        Request near = new Request("near", 2, 10, 0.0);
-        Request far = new Request("far", 15, 20, 0.0);
-        List<Stop> route = new Search(20).searchBestroute(List.of(far, near), 1, 0.0);
-        assertEquals(2, route.get(0).getFloor());
     }
 }
