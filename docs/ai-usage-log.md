@@ -46,6 +46,10 @@ per commit instead. New entries are written when the commit is made.
 
 Only Lampis' commits are listed; merges and file cleanups are left out. Teammates log their own commits.
 
+## Tests
+
+Claude wrote nearly all the unit tests by itself: Lampis said what to test, Claude wrote the test code.
+
 ## Cost
 
 Exact token counts weren't recorded. Lampis' estimate: about 1000 credits in total, roughly 20 euros.
