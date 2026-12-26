@@ -39,10 +39,10 @@ public final class KeypadMain {
             if (i + 1 >= args.length) throw new IllegalArgumentException(option + " needs a value");
             String value = args[++i].trim();
             switch (option) {
-                case "--floor" -> floor = CentralMain.wholeNumber(option, value);
-                case "--floors" -> floors = CentralMain.wholeNumber(option, value);
+                case "--floor" -> floor = CentralMain.verifyWholeNumber(option, value);
+                case "--floors" -> floors = CentralMain.verifyWholeNumber(option, value);
                 case "--host" -> host = value;
-                case "--port" -> port = CentralMain.wholeNumber(option, value);
+                case "--port" -> port = CentralMain.verifyWholeNumber(option, value);
                 default -> throw new IllegalArgumentException("unknown option: " + option);
             }
         }

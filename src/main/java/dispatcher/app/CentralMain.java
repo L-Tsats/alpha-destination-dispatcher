@@ -89,17 +89,17 @@ public final class CentralMain {
             if (i + 1 >= args.length) throw new IllegalArgumentException(option + " needs a value");
             String value = args[++i];
             switch (option) {
-                case "--floors" -> floors = number(option, value);
-                case "--elevators" -> elevators = number(option, value);
-                case "--port" -> port = number(option, value);
-                case "--capacity" -> capacity = number(option, value);
+                case "--floors" -> floors = verifyNumber(option, value);
+                case "--elevators" -> elevators = verifyNumber(option, value);
+                case "--port" -> port = verifyNumber(option, value);
+                case "--capacity" -> capacity = verifyNumber(option, value);
                 case "--building" -> buildingText = value;
                 case "--mode" -> mode = value.toUpperCase(Locale.ROOT);
                 case "--lobby" -> lobby = onOff(option, value);
                 case "--physics" -> physics = Physics.parse(value);
                 case "--assignments" -> assignments = value.trim().toLowerCase(Locale.ROOT);
                 case "--elevator-host" -> elevatorHost = value.trim();
-                case "--elevator-port" -> elevatorPort = number(option, value);
+                case "--elevator-port" -> elevatorPort = verifyNumber(option, value);
                 default -> throw new IllegalArgumentException("unknown option: " + option);
             }
         }
@@ -153,11 +153,11 @@ public final class CentralMain {
     }
 
     // The same check for the other command-line programs
-    static int wholeNumber(String option, String value) {
-        return number(option, value);
+    static int verifyWholeNumber(String option, String value) {
+        return verifyNumber(option, value);
     }
 
-    private static int number(String option, String value) {
+    private static int verifyNumber(String option, String value) {
         try {
             return Integer.parseInt(value.trim());
         } catch (NumberFormatException e) {

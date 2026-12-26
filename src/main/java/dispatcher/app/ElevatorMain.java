@@ -46,7 +46,7 @@ public final class ElevatorMain {
             String value = args[++i].trim();
             switch (option) {
                 case "--elevator" -> elevator = value.toUpperCase(Locale.ROOT);
-                case "--floors" -> floors = CentralMain.wholeNumber(option, value);
+                case "--floors" -> floors = CentralMain.verifyWholeNumber(option, value);
                 case "--central" -> central = value;
                 case "--evaluation" -> evaluation = value;
                 case "--physics" -> physics = Physics.parse(value);
