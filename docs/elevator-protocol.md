@@ -32,7 +32,7 @@ and the evaluation make follow the group's contract, `rest-api.md` in the Elevat
 
 Each part is its own command-line program. `start-system.bat [floors] [elevators] [keypad]` starts the central and
 the elevators, each in its own window, so nobody types them by hand. The full building with sectors, weights and
-passengers in one program is `app.Main` (see `gui-handoff.md`).
+passengers in one program is `app.Main`.
 
 ```
 java -cp target\alpha-destination-dispatcher-1.0-SNAPSHOT.jar dispatcher.app.CentralMain --floors 10 --elevators 3

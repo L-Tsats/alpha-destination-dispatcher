@@ -4,10 +4,11 @@ The course asks for AI trailers in every commit (AI-Tool, AI-Model, AI-Task, AI-
 We learned about that rule late, so the commits made before it don't have them. This log records the AI's part
 per commit instead. New entries are written when the commit is made.
 
-- AI: Claude (Anthropic), used as a coding agent inside the IDE.
-- Full prompts and answers: the exported chat sessions (to be delivered with the project).
+- AI tool: Kiro IDE (coding agent). Model: Claude (Anthropic), picked by the IDE's "Auto" setting.
+- Full prompts and answers: `chat_histories/`, one file per team member. Tool calls (file reads, edits,
+  commands) aren't shown; personal messages and Java study outside the project were removed.
 - Lampis reviewed every AI-written line after it was written, and corrected the AI's mistakes when he found them.
-  The review notes are in `SPECS/code-review-log.md`.
+  He kept review notes in his own project notes (not in the repo), available on request.
 
 | Commit | What | Who wrote it | Claude's role |
 |---|---|---|---|
@@ -52,6 +53,59 @@ Claude wrote nearly all the unit tests by itself: Lampis said what to test, Clau
 
 ## Cost
 
-Exact token counts weren't recorded. Lampis' estimate: about 1000 credits in total, roughly 20 euros.
-Most of it went on formulating the problem (search, capacity, sectors, interop) and on planning and support
-during the project, not only on writing code.
+Kiro counts usage in credits, not tokens, so token counts by type aren't available. The numbers below come
+from the usage records in Lampis' exported chat, counting only the project prompts (the ones in his chat
+history file), from 5 October to 26 December 2026. Price: Kiro's plan at 40 euros for 2000 credits a month, so 0.02 euros per credit.
+
+| Month | Credits | Euros |
+|---|---|---|
+| October 2026 | 892 | 17.8 |
+| November 2026 | 1 043 | 20.9 |
+| December 2026 | 1 006 | 20.1 |
+| **Total** | **2 941** | **58.8** |
+
+Not counted above: 276 credits (5.5 euros) on drafts that were interrupted and sent again at once with more
+text, before their answer was read. The rest of the plan's credits went on other work, not this project.
+
+The other team members used only the free AI tools offered by the university.
+
+Most of the cost went on formulating the problem (search, capacity, sectors, interop) and on planning and
+support during the project, not only on writing code.
+
+## Energy
+
+The 2 941 credits came from 3 412 model requests (each step of the agent is one request). Published estimates
+for one request range from about 0.3 Wh for a short chat query ([Epoch AI](https://epoch.ai/gradient-updates/how-much-energy-does-chatgpt-use))
+to about 2.9 Wh on average when long tasks are included (OpenAI's figure, as reported by
+[TechJournal](https://techjournal.org/how-much-energy-does-chatgpt-use)). An agent's requests carry long
+context (whole source files), so they are nearer the high end.
+
+Estimate: between 1 kWh (3 412 × 0.3 Wh) and 10 kWh (3 412 × 2.9 Wh), most likely a few kWh. That's about
+what a household fridge uses in a few days. Model training and building the data centres are not included.
+
+## Human value added
+
+Claude wrote much of the code; the design of the system is Lampis'. The numbers in brackets are prompt numbers
+in `chat_histories/t8250148.md`, where each idea first appears.
+
+**Design and research choices (Lampis):**
+- Destination dispatch with a tree search over each car's stops, later the branch-and-bound / MCTS-style search
+  (the idea: [389]).
+- The building in stages: one car, then a realistic 4 cars / 40 floors, then the 20-car / 200-floor tower split
+  into sectors with transfer floors, and the sector logic ([266]–[278], [379]).
+- The study design: comparing two dispatch models (our search and the LOOK baseline) and against a theoretical best.
+- The constraints: must-board, capacity by parties, weight rules for overload, lobby queues.
+- Long polling for our elevators; keeping the simplest model that works with the other team's REST contract,
+  after checking their code.
+- Elevators that move with real physics (acceleration and doors), and passenger traffic generated as a
+  non-homogeneous Poisson process (NHPP) from the scenario's curve.
+- The GUI designs: the keypad and car panels, and the building view with the cars moving.
+- Many parked ideas for later work: operational-research methods and further search optimisations.
+
+**Code written by Lampis:** traffic generation, the travel-times model, the first tree search and its
+constraint checking, the overweight rules in the simulator, `EvaluationMain` (see the commit table above).
+
+**Checking the AI:** every AI-written line was reviewed after it was written, and the mistakes found were fixed.
+
+**Cost:** Lampis kept the AI on one paid plan and the rest of the team on the university's free tools
+(see Cost above).
