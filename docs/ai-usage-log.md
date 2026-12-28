@@ -7,54 +7,54 @@ per commit instead. New entries are written when the commit is made.
 - AI tool: Kiro IDE (coding agent). Model: Claude (Anthropic), picked by the IDE's "Auto" setting.
 - Full prompts and answers: `chat_histories/`, one file per team member. Tool calls (file reads, edits,
   commands) aren't shown; personal messages and Java study outside the project were removed.
-- Lampis reviewed every AI-written line after it was written, and corrected the AI's mistakes when he found them.
+- The coordinator reviewed every AI-written line after it was written, and corrected the AI's mistakes when he found them.
   He kept review notes in his own project notes (not in the repo), available on request.
 
 | Commit | What | Who wrote it | Claude's role |
 |---|---|---|---|
-| c747827, d5e653b, a812569, ac8c098, a06f12e, 0a6e42c, 17c516f | Design docs, diagrams, SPECS notes, learning exercises, task lists | Claude | wrote the text; used by Lampis for planning and keeping track of progress |
-| 170fc40 | Maven setup with dependencies | Lampis | none |
-| b79bd50 | Traffic generation module | Lampis | none |
-| c564ecd | Elevator travel-times model | Lampis | none |
-| 16fbf88 | V1.0 brute-force tree search | Lampis, with Claude's help | helped design the data structure |
-| f93be39 | Constraint checking in the search | Lampis | none |
-| 04b9838 | Plain-search 1-car DES dispatcher | Claude and Lampis | wrote most of it; Lampis wrote parts and reviewed the rest |
-| 8117d69 | Search deadline, abort fallback, runner stats | Claude, reviewed by Lampis | wrote the code |
-| d249f95 | Multi-car sim | Lampis, mostly | small parts |
-| ef44471 | Assign cars by insertion cost (greedy kept as a switch) | Lampis, mostly | small parts |
-| ba0ac4e | Code moved into api, devices, dispatch.brain and app packages (no logic changes) | Claude, structure by Lampis | moved the files; Lampis chose the package layout |
-| b5d5529 | Dispatch decisions moved into BrainCore | Claude, reviewed by Lampis | wrote the code |
-| b7a27af | BrainServer (requests and next-destination endpoints) | Claude, reviewed by Lampis | wrote the code, based on gtriad's HTTP code |
-| eb9bfb6 | Long polling on next-destination | Claude, reviewed by Lampis | wrote the code |
-| 425cebd | Must-board rule (everyone at a visited floor boards) | Claude, design by Lampis | wrote the code; Lampis made the design choice |
-| 946ee13 | app/Main starts BrainServer on 8080 | Claude, reviewed by Lampis | wrote the code |
-| a6d352e | Count overweight departures in the sim | Lampis | none |
-| fa70a61 | Overweight handling in the sim (step-out and re-request rules) | Lampis | none |
-| 03bae9e | Fixed Keypad main | Claude, reviewed by Lampis | wrote the fix |
-| af159d2 | Fixed BrainServer structure for the Keypad | Claude, reviewed by Lampis | wrote the fix |
-| 7f5369f | BrainApiClient returns null at HTTP 204 | Claude, reviewed by Lampis | wrote the fix |
-| e68ba9d | Fixed 8 s dwell in one place (timing/Dwell) | Lampis | none (later replaced by the physics profiles) |
-| 3200378 | Full HTTP sim on the demo scenario | Claude, reviewed by Lampis | wrote the code |
-| e089bbf | Minor naming fixes | Claude, reviewed by Lampis | wrote the fixes |
-| bba1453 | Shorter demo scenario run with timestamps | Claude, reviewed by Lampis | wrote the code |
-| 00205ff | Tower with 5 sector brains and transfers | Lampis and Claude together | wrote code alongside Lampis |
-| 00205ff | Scenario files and scenario creator | Claude, design by Lampis | implemented Lampis' design; PanagiotisPlat verified it and built the GUI on it |
-| 84a2149 | Non-immediate experiment, CompareModes, manual passengers, car panels, trips.csv | Claude, reviewed by Lampis | wrote the code |
-| e69a4d3 | Overweight handling, LoadModel, CompareRules | Claude, reviewed by Lampis | wrote most of the code and tests from Lampis' design |
-| 963652e | Lobby queue and weights in the live run, LiveSystem, protocol docs | Claude, reviewed by Lampis | wrote most of the code, tests and docs |
-| e45393c | Buildings as data, REST contract interop, push mode, CentralMain / ElevatorMain / KeypadMain | Claude, heavy | wrote nearly all of it; Lampis chose the design (simplest model that works with the contract) |
-| a20b0cd | EvaluationMain (REST evaluation program) | Lampis | hints and review; wrote the option parsing and `printStats` |
+| c747827, d5e653b, a812569, ac8c098, a06f12e, 0a6e42c, 17c516f | Design docs, diagrams, SPECS notes, learning exercises, task lists | Claude | wrote the text; used by the coordinator for planning and keeping track of progress |
+| 170fc40 | Maven setup with dependencies | The coordinator | none |
+| b79bd50 | Traffic generation module | The coordinator | none |
+| c564ecd | Elevator travel-times model | The coordinator | none |
+| 16fbf88 | V1.0 brute-force tree search | The coordinator, with Claude's help | helped design the data structure |
+| f93be39 | Constraint checking in the search | The coordinator | none |
+| 04b9838 | Plain-search 1-car DES dispatcher | Claude and the coordinator | wrote most of it; the coordinator wrote parts and reviewed the rest |
+| 8117d69 | Search deadline, abort fallback, runner stats | Claude, reviewed by the coordinator | wrote the code |
+| d249f95 | Multi-car sim | The coordinator, mostly | small parts |
+| ef44471 | Assign cars by insertion cost (greedy kept as a switch) | The coordinator, mostly | small parts |
+| ba0ac4e | Code moved into api, devices, dispatch.brain and app packages (no logic changes) | Claude, structure by the coordinator | moved the files; the coordinator chose the package layout |
+| b5d5529 | Dispatch decisions moved into BrainCore | Claude, reviewed by the coordinator | wrote the code |
+| b7a27af | BrainServer (requests and next-destination endpoints) | Claude, reviewed by the coordinator | wrote the code, based on a team member's HTTP code |
+| eb9bfb6 | Long polling on next-destination | Claude, reviewed by the coordinator | wrote the code |
+| 425cebd | Must-board rule (everyone at a visited floor boards) | Claude, design by the coordinator | wrote the code; the coordinator made the design choice |
+| 946ee13 | app/Main starts BrainServer on 8080 | Claude, reviewed by the coordinator | wrote the code |
+| a6d352e | Count overweight departures in the sim | The coordinator | none |
+| fa70a61 | Overweight handling in the sim (step-out and re-request rules) | The coordinator | none |
+| 03bae9e | Fixed Keypad main | Claude, reviewed by the coordinator | wrote the fix |
+| af159d2 | Fixed BrainServer structure for the Keypad | Claude, reviewed by the coordinator | wrote the fix |
+| 7f5369f | BrainApiClient returns null at HTTP 204 | Claude, reviewed by the coordinator | wrote the fix |
+| e68ba9d | Fixed 8 s dwell in one place (timing/Dwell) | The coordinator | none (later replaced by the physics profiles) |
+| 3200378 | Full HTTP sim on the demo scenario | Claude, reviewed by the coordinator | wrote the code |
+| e089bbf | Minor naming fixes | Claude, reviewed by the coordinator | wrote the fixes |
+| bba1453 | Shorter demo scenario run with timestamps | Claude, reviewed by the coordinator | wrote the code |
+| 00205ff | Tower with 5 sector brains and transfers | The coordinator and Claude together | wrote code alongside the coordinator |
+| 00205ff | Scenario files and scenario creator | Claude, design by the coordinator | implemented the coordinator's design; a team member verified it and built the GUI on it |
+| 84a2149 | Non-immediate experiment, CompareModes, manual passengers, car panels, trips.csv | Claude, reviewed by the coordinator | wrote the code |
+| e69a4d3 | Overweight handling, LoadModel, CompareRules | Claude, reviewed by the coordinator | wrote most of the code and tests from the coordinator's design |
+| 963652e | Lobby queue and weights in the live run, LiveSystem, protocol docs | Claude, reviewed by the coordinator | wrote most of the code, tests and docs |
+| e45393c | Buildings as data, REST contract interop, push mode, CentralMain / ElevatorMain / KeypadMain | Claude, heavy | wrote nearly all of it; the coordinator chose the design (simplest model that works with the contract) |
+| a20b0cd | EvaluationMain (REST evaluation program) | The coordinator | hints and review; wrote the option parsing and `printStats` |
 
-Only Lampis' commits are listed; merges and file cleanups are left out. Teammates log their own commits.
+Only the coordinator's commits are listed; merges and file cleanups are left out. Teammates log their own commits.
 
 ## Tests
 
-Claude wrote nearly all the unit tests by itself: Lampis said what to test, Claude wrote the test code.
+Claude wrote nearly all the unit tests by itself: the coordinator said what to test, Claude wrote the test code.
 
 ## Cost
 
 Kiro counts usage in credits, not tokens, so token counts by type aren't available. The numbers below come
-from the usage records in Lampis' exported chat, counting only the project prompts (the ones in his chat
+from the usage records in the coordinator's exported chat, counting only the project prompts (the ones in his chat
 history file), from 5 October to 26 December 2026. Price: Kiro's plan at 40 euros for 2000 credits a month, so 0.02 euros per credit.
 
 | Month | Credits | Euros |
@@ -85,10 +85,10 @@ what a household fridge uses in a few days. Model training and building the data
 
 ## Human value added
 
-Claude wrote much of the code; the design of the system is Lampis'. The numbers in brackets are prompt numbers
+Claude wrote much of the code; the design of the system is the coordinator's. The numbers in brackets are prompt numbers
 in `chat_histories/t8250148.md`, where each idea first appears.
 
-**Design and research choices (Lampis):**
+**Design and research choices (the coordinator):**
 - Destination dispatch with a tree search over each car's stops, later the branch-and-bound / MCTS-style search
   (the idea: [389]).
 - The building in stages: one car, then a realistic 4 cars / 40 floors, then the 20-car / 200-floor tower split
@@ -102,10 +102,10 @@ in `chat_histories/t8250148.md`, where each idea first appears.
 - The GUI designs: the keypad and car panels, and the building view with the cars moving.
 - Many parked ideas for later work: operational-research methods and further search optimisations.
 
-**Code written by Lampis:** traffic generation, the travel-times model, the first tree search and its
+**Code written by the coordinator:** traffic generation, the travel-times model, the first tree search and its
 constraint checking, the overweight rules in the simulator, `EvaluationMain` (see the commit table above).
 
 **Checking the AI:** every AI-written line was reviewed after it was written, and the mistakes found were fixed.
 
-**Cost:** Lampis kept the AI on one paid plan and the rest of the team on the university's free tools
+**Cost:** the coordinator kept the AI on one paid plan and the rest of the team on the university's free tools
 (see Cost above).

@@ -36,6 +36,7 @@ import dispatcher.sim.traffic.TrafficType;
  *   java -cp target\alpha-destination-dispatcher-1.0-SNAPSHOT.jar dispatcher.experiments.CompareRules [seeds] [limitSeconds] [file.csv] [preset]
  *   defaults: 20 seeds, 300 s per run, compare-rules.csv, the full capacity-rule sweep
  *   preset "lobby": only the lobby rush, booked lobby queue off vs on (see applyPreset)
+ *   preset "search": our search against the LOOK baseline on the same passengers
  */
 public class CompareRules {
 
@@ -44,7 +45,12 @@ public class CompareRules {
     private static TrafficType[] TRAFFIC = {TrafficType.MIXED, TrafficType.UP_PEAK};
     private static final Map<Building, double[]> LAMBDAS = new LinkedHashMap<>();   // parties per minute (constant)
     // All with cars reporting their load and overloads (bypass when full, overload floors, priority re-press)
-    private record Rule(LoadModel model, boolean attachSteppedOutWeight, boolean lobbyQueues) { }
+    // look: the LOOK baseline (DirectionalSearch) instead of our search
+    private record Rule(LoadModel model, boolean attachSteppedOutWeight, boolean lobbyQueues, boolean look) {
+        Rule(LoadModel model, boolean attachSteppedOutWeight, boolean lobbyQueues) {
+            this(model, attachSteppedOutWeight, lobbyQueues, false);
+        }
+    }
     private static final Map<String, Rule> RULES = new LinkedHashMap<>();
     static {
         // default sweep: the capacity rules (lobby queues on in all of them)
@@ -61,8 +67,15 @@ public class CompareRules {
     // Preset "slots": the lobby queue with the plain party cap (base) against the same with weighted slots, where a refused
     // party's known weight counts several slots. Analyse with the base:  python analyze_rules.py compare-slots.csv base
     private static void applyPreset(String name) {
+        if (name.equals("search")) {
+            // our search against the LOOK baseline, same passengers, same rules, both traffic types
+            RULES.clear();
+            RULES.put("search", new Rule(LoadModel.DEFAULT, false, true, false));
+            RULES.put("look", new Rule(LoadModel.DEFAULT, false, true, true));
+            return;
+        }
         if (!name.equals("lobby") && !name.equals("lobbyonly") && !name.equals("slots")) {
-            throw new IllegalArgumentException("unknown preset: " + name + " (try: lobby, lobbyonly, slots)");
+            throw new IllegalArgumentException("unknown preset: " + name + " (try: search, lobby, lobbyonly, slots)");
         }
         TRAFFIC = new TrafficType[] {TrafficType.UP_PEAK};
         LAMBDAS.clear();
@@ -142,7 +155,7 @@ public class CompareRules {
         runner.setFixedSearchSeconds(FIXED_SEARCH_SECONDS);
         runner.setBudgetCap(BUDGET_CAP_SECONDS);
 
-        TimedRun.Outcome<PlanEvaluation> o = TimedRun.run(() -> runner.run(ps, false), limitSeconds);
+        TimedRun.Outcome<PlanEvaluation> o = TimedRun.run(() -> runner.run(ps, rule.look()), limitSeconds);
         return new Result(o.status(), o.value(), o.value() == null ? null : runner, o.realSeconds());
     }
 

@@ -37,6 +37,27 @@
 
     <build>
         <plugins>
+            <!-- Test coverage: "mvn test" also writes target/site/jacoco/index.html,
+                 which shows how much of the code the tests run (per class, method and line). -->
+            <plugin>
+                <groupId>org.jacoco</groupId>
+                <artifactId>jacoco-maven-plugin</artifactId>
+                <version>0.8.12</version>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>prepare-agent</goal>
+                        </goals>
+                    </execution>
+                    <execution>
+                        <id>report</id>
+                        <phase>test</phase>
+                        <goals>
+                            <goal>report</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
             <!-- "mvn package" builds ONE runnable jar with Gson and commons-math inside:
                  java -jar target/alpha-destination-dispatcher-1.0-SNAPSHOT.jar ... -->
             <plugin>

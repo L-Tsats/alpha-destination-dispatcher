@@ -16,7 +16,8 @@ Four modules communicating over REST (JSON):
 | Evaluation/ SImulation system | Runs traffic scenarios, measures waiting time. |
 | Visual Interface | Live-scenario graphic representation of elevator movements |
 
-See `BRIEFING/` for the full design, decisions, and diagrams.
+See `docs/elevator-protocol.md` for the REST interface and how to run the programs, and
+`docs/ai-usage-log.md` for the use of AI.
 
 ## Build plan
 - Stage 1: 1 elevator, 10 floors
@@ -25,3 +26,15 @@ See `BRIEFING/` for the full design, decisions, and diagrams.
 
 ## Tech
 - Java 21, Maven. JSON payloads over REST (Gson).
+- Tests: JUnit 5 (`mvn test`). Test coverage: JaCoCo, report in `target/site/jacoco/index.html` after `mvn test`.
+
+## Third-party libraries and licenses
+No third-party source code is included in this project. These libraries are used through Maven:
+
+| Library | Version | Used for | License |
+|---|---|---|---|
+| Gson (Google) | 2.11.0 | JSON on the REST interface, scenario and building files | Apache License 2.0 |
+| Apache Commons Math | 3.6.1 | Probability distributions for passenger generation | Apache License 2.0 |
+| JUnit Jupiter | 5.10.2 | Unit tests (test scope only) | Eclipse Public License 2.0 |
+| JaCoCo Maven plugin | 0.8.12 | Test coverage report (build only) | Eclipse Public License 2.0 |
+| Maven Shade plugin | 3.6.0 | Builds the single runnable jar (build only) | Apache License 2.0 |
