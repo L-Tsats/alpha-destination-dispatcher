@@ -1,4 +1,4 @@
-package dispatcher.app;
+package dispatcher.scenario;
 
 import java.awt.BorderLayout;
 import java.awt.Color;

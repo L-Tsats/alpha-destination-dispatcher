@@ -1,4 +1,4 @@
-package dispatcher.app;
+package dispatcher.scenario;
 
 import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
@@ -14,7 +14,6 @@ import javax.swing.JTextField;
 import javax.swing.filechooser.FileNameExtensionFilter;
 
 import dispatcher.building.Building;
-import dispatcher.scenario.ScenarioFile;
 import dispatcher.sim.traffic.Knot;
 import dispatcher.sim.traffic.TrafficType;
 public class ScenarioFileController {
@@ -85,11 +84,7 @@ public class ScenarioFileController {
         if (!confirmDiscardChanges("New Scenario", "You have unsaved changes. Create a new scenario anyway?")) {
             return;
         }
-        int choice = JOptionPane.showConfirmDialog(parent,
-        "Create a new scenario? Any unsaved changes will be lost.","New Scenario",JOptionPane.YES_NO_OPTION);
-        if (choice != JOptionPane.YES_OPTION) {
-            return ;
-        }
+        
         buildingBox.setSelectedIndex(0);
         trafficBox.setSelectedIndex(0);
         lengthField.setText("5");
@@ -143,6 +138,16 @@ public class ScenarioFileController {
         lastDirectory = file.getParentFile();
         if (!file.getName().toLowerCase().endsWith(".json")) {
             file = new File(file.getParentFile(), file.getName() + ".json");
+        }
+
+        if (file.exists()) {
+            int overwrite = JOptionPane.showConfirmDialog(
+                parent, file.getName() + " already exists. Overwrite it?",
+                "Confirm Overwrite", JOptionPane.YES_NO_OPTION
+            );
+            if (overwrite != JOptionPane.YES_OPTION) {
+                return;
+            }
         }
 
         String fileName = file.getName();

@@ -1,4 +1,4 @@
-package dispatcher.app;
+package dispatcher.scenario;
 
 import java.awt.BasicStroke;
 import java.awt.Color;
